@@ -10,7 +10,7 @@ Give solo developers and OSS maintainers a low-friction AI reviewer that can con
 
 ## Current State
 
-M001 is now complete locally. OpenReview has a working GitHub App review loop, shared typed review engine, OpenRouter-backed provider path, SQLite-backed runtime state, stable GitHub summary/check publication, diff-mapped inline findings, repo-aware review shaping from `.openreview.yml`, PR command-triggered reruns, a local CLI path for staged/worktree/branch review modes, self-host startup/packaging artifacts, and a final integrated verify command for the assembled system. The next milestone is M002: improve trust, review lifecycle behavior, repo-aware controls, and repeated real-world PR workflow quality.
+M001 is complete locally, and M002/S01 is now implemented. OpenReview can already reconcile stale inline publication across repeated PR updates while preserving stable summary/check behavior, with dedicated proof surfaces for lifecycle verification. The next M002 work is S02: deepen focused command behavior and repo-aware controls on top of the stabilized lifecycle foundations.
 
 ## Architecture / Key Patterns
 

@@ -48,7 +48,7 @@
   - Do: Extend publication state, reconcile/supersede stale inline outputs across reruns and new head SHAs, and persist explicit lifecycle diagnostics.
   - Verify: `npm test -- tests/github/review-lifecycle.test.ts tests/integration/m002-s01-review-lifecycle.test.ts`
   - Done when: Repeated review flows no longer spam duplicate/stale surfaces in the contract suite.
-- [ ] **T03: Add slice verify flow and sandbox proof** `est:45m`
+- [x] **T03: Add slice verify flow and sandbox proof** `est:45m`
   - Why: The slice only closes when the repeated-review lifecycle can be proven outside unit assertions.
   - Files: `scripts/verify-m002-s01.ts`, `docs/uat/m002-s01-review-lifecycle.md`, `package.json`
   - Do: Add a verify command for repeated publication lifecycle reconciliation and document the manual sandbox proof path.
