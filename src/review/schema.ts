@@ -1,0 +1,143 @@
+import { z } from 'zod';
+
+import { reviewErrorCodes, reviewOutcomes, reviewSeverities, type ReviewRequest, type ReviewResult } from './contracts.js';
+
+const reviewRequestFileSchema = z.object({
+  path: z.string().min(1, 'File path is required'),
+  additions: z.number().int().nonnegative().optional(),
+  deletions: z.number().int().nonnegative().optional(),
+});
+
+export const reviewRequestSchema = z.object({
+  repository: z.string().min(1, 'Repository is required'),
+  pullRequestNumber: z.number().int().positive('Pull request number must be positive'),
+  headSha: z.string().min(1, 'Head SHA is required'),
+  title: z.string().min(1, 'Title is required'),
+  body: z.string(),
+  diff: z.string().min(1, 'Diff is required'),
+  files: z.array(reviewRequestFileSchema).optional(),
+});
+
+export const reviewFindingSchema = z.object({
+  path: z.string().min(1, 'Finding path is required'),
+  line: z.number().int().positive('Finding line must be positive'),
+  severity: z.enum(reviewSeverities),
+  title: z.string().min(1, 'Finding title is required'),
+  body: z.string().min(1, 'Finding body is required'),
+});
+
+export const reviewUsageSchema = z.object({
+  promptTokens: z.number().int().nonnegative().optional(),
+  completionTokens: z.number().int().nonnegative().optional(),
+  totalTokens: z.number().int().nonnegative().optional(),
+});
+
+export const reviewDiagnosticsSchema = z.object({
+  provider: z.string().min(1).optional(),
+  model: z.string().min(1).optional(),
+  latencyMs: z.number().nonnegative().optional(),
+  usage: reviewUsageSchema.optional(),
+  warnings: z.array(z.string().min(1)).optional(),
+  errorCode: z.enum(reviewErrorCodes).optional(),
+  message: z.string().min(1).optional(),
+});
+
+export const reviewResultSchema = z.object({
+  summary: z.string().min(1, 'Summary is required'),
+  findings: z.array(reviewFindingSchema),
+  outcome: z.enum(reviewOutcomes),
+  diagnostics: reviewDiagnosticsSchema.optional(),
+});
+
+export interface ReviewSchemaIssue {
+  path: string;
+  message: string;
+}
+
+export class ReviewSchemaError extends Error {
+  readonly code: 'REVIEW_REQUEST_INVALID' | 'REVIEW_RESULT_INVALID';
+  readonly issues: ReviewSchemaIssue[];
+
+  constructor(code: 'REVIEW_REQUEST_INVALID' | 'REVIEW_RESULT_INVALID', message: string, issues: ReviewSchemaIssue[]) {
+    super(message);
+    this.name = 'ReviewSchemaError';
+    this.code = code;
+    this.issues = issues;
+  }
+}
+
+function formatIssues(issues: z.ZodIssue[]): ReviewSchemaIssue[] {
+  return issues.map((issue) => ({
+    path: issue.path.join('.') || 'root',
+    message: issue.message,
+  }));
+}
+
+function normalizeReviewRequestFile(file: z.output<typeof reviewRequestFileSchema>) {
+  return {
+    path: file.path,
+    ...(typeof file.additions === 'number' ? { additions: file.additions } : {}),
+    ...(typeof file.deletions === 'number' ? { deletions: file.deletions } : {}),
+  };
+}
+
+function normalizeReviewUsage(usage: z.output<typeof reviewUsageSchema>) {
+  return {
+    ...(typeof usage.promptTokens === 'number' ? { promptTokens: usage.promptTokens } : {}),
+    ...(typeof usage.completionTokens === 'number' ? { completionTokens: usage.completionTokens } : {}),
+    ...(typeof usage.totalTokens === 'number' ? { totalTokens: usage.totalTokens } : {}),
+  };
+}
+
+function normalizeReviewDiagnostics(diagnostics: z.output<typeof reviewDiagnosticsSchema>) {
+  return {
+    ...(diagnostics.provider ? { provider: diagnostics.provider } : {}),
+    ...(diagnostics.model ? { model: diagnostics.model } : {}),
+    ...(typeof diagnostics.latencyMs === 'number' ? { latencyMs: diagnostics.latencyMs } : {}),
+    ...(diagnostics.usage ? { usage: normalizeReviewUsage(diagnostics.usage) } : {}),
+    ...(diagnostics.warnings ? { warnings: diagnostics.warnings } : {}),
+    ...(diagnostics.errorCode ? { errorCode: diagnostics.errorCode } : {}),
+    ...(diagnostics.message ? { message: diagnostics.message } : {}),
+  };
+}
+
+export function parseReviewRequest(input: unknown): ReviewRequest {
+  const parsed = reviewRequestSchema.safeParse(input);
+
+  if (!parsed.success) {
+    throw new ReviewSchemaError(
+      'REVIEW_REQUEST_INVALID',
+      'Review request failed validation',
+      formatIssues(parsed.error.issues),
+    );
+  }
+
+  return {
+    repository: parsed.data.repository,
+    pullRequestNumber: parsed.data.pullRequestNumber,
+    headSha: parsed.data.headSha,
+    title: parsed.data.title,
+    body: parsed.data.body,
+    diff: parsed.data.diff,
+    ...(parsed.data.files ? { files: parsed.data.files.map(normalizeReviewRequestFile) } : {}),
+  };
+}
+
+export function parseReviewResult(input: unknown): ReviewResult {
+  const parsed = reviewResultSchema.safeParse(input);
+
+  if (!parsed.success) {
+    throw new ReviewSchemaError(
+      'REVIEW_RESULT_INVALID',
+      'Review result failed validation',
+      formatIssues(parsed.error.issues),
+    );
+  }
+
+  return {
+    summary: parsed.data.summary,
+    findings: parsed.data.findings,
+    outcome: parsed.data.outcome,
+    ...(parsed.data.diagnostics ? { diagnostics: normalizeReviewDiagnostics(parsed.data.diagnostics) } : {}),
+  };
+}
