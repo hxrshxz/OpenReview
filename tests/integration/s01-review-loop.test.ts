@@ -1,6 +1,10 @@
+import crypto from 'node:crypto';
+
 import { describe, expect, it } from 'vitest';
 
+import { createGitHubWebhookHandler } from '../../src/github/webhook-handler.js';
 import { buildApp } from '../../src/http/app.js';
+import { createReviewStateStore } from '../../src/storage/sqlite.js';
 import { makeTestEnv } from '../support/env.js';
 
 describe('S01 review loop integration shell', () => {
@@ -55,8 +59,35 @@ describe('S01 review loop integration shell', () => {
     }
   });
 
-  it('accepts a signed pull_request webhook and exposes a review-loop placeholder that later tasks will turn green', async () => {
-    const app = await buildApp({ env: makeTestEnv() });
+  it('accepts a signed pull_request webhook and exposes a queued review-run response', async () => {
+    const env = makeTestEnv();
+    const store = createReviewStateStore({ databasePath: ':memory:' });
+    const body = JSON.stringify({
+      action: 'opened',
+      installation: { id: 7 },
+      number: 42,
+      pull_request: {
+        number: 42,
+        head: { sha: 'abc123def456' },
+      },
+      repository: { full_name: 'octo-org/openreview-fixtures' },
+    });
+    const signature = `sha256=${crypto.createHmac('sha256', env.GITHUB_WEBHOOK_SECRET).update(body).digest('hex')}`;
+    const app = await buildApp({
+      env,
+      githubWebhookHandler: createGitHubWebhookHandler({
+        webhookSecret: env.GITHUB_WEBHOOK_SECRET,
+        store,
+        reviewRunner: {
+          async schedulePullRequestReview() {
+            return {
+              status: 'queued',
+              reviewRunId: 'run_opened_001',
+            };
+          },
+        },
+      }),
+    });
 
     try {
       const response = await app.inject({
@@ -66,18 +97,20 @@ describe('S01 review loop integration shell', () => {
           'content-type': 'application/json',
           'x-github-event': 'pull_request',
           'x-github-delivery': 'delivery-opened-001',
-          'x-hub-signature-256': 'sha256=fixture',
+          'x-hub-signature-256': signature,
         },
-        payload: JSON.stringify({ action: 'opened' }),
+        payload: body,
       });
 
       expect(response.statusCode).toBe(202);
       expect(response.json()).toEqual({
         accepted: true,
         status: 'queued',
+        reviewRunId: 'run_opened_001',
       });
     } finally {
       await app.close();
+      store.close();
     }
   });
 });
