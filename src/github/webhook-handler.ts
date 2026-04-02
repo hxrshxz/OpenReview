@@ -1,3 +1,12 @@
+import crypto from 'node:crypto';
+
+import { createReviewRunner, type ReviewRunner } from '../jobs/review-runner.js';
+import { createReviewStateStore, type ReviewStateStore } from '../storage/sqlite.js';
+import type { Env } from '../config/env.js';
+import { createGitHubInstallationClientFactory, type GitHubInstallationClientFactory } from './app-client.js';
+
+const SUPPORTED_PULL_REQUEST_ACTIONS = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
+
 export interface GitHubWebhookRequest {
   readonly deliveryId: string;
   readonly eventName: string;
@@ -15,10 +24,201 @@ export interface GitHubWebhookHandler {
   handleDelivery(input: GitHubWebhookRequest): Promise<AcceptedWebhookRun>;
 }
 
-export function createGitHubWebhookHandler(): GitHubWebhookHandler {
+export interface CreateGitHubWebhookHandlerOptions {
+  readonly webhookSecret?: string;
+  readonly store?: ReviewStateStore;
+  readonly reviewRunner?: ReviewRunner;
+  readonly installationClientFactory?: GitHubInstallationClientFactory;
+  readonly env?: Pick<Env, 'DATABASE_PATH' | 'GITHUB_WEBHOOK_SECRET' | 'GITHUB_APP_ID' | 'GITHUB_APP_PRIVATE_KEY'>;
+}
+
+export class GitHubWebhookError extends Error {
+  readonly code: 'INVALID_WEBHOOK_SIGNATURE' | 'UNSUPPORTED_WEBHOOK_EVENT' | 'INVALID_WEBHOOK_PAYLOAD';
+
+  constructor(code: 'INVALID_WEBHOOK_SIGNATURE' | 'UNSUPPORTED_WEBHOOK_EVENT' | 'INVALID_WEBHOOK_PAYLOAD', message: string) {
+    super(message);
+    this.name = 'GitHubWebhookError';
+    this.code = code;
+  }
+}
+
+interface PullRequestWebhookPayload {
+  readonly action?: string;
+  readonly installation?: { readonly id?: number };
+  readonly number?: number;
+  readonly repository?: { readonly full_name?: string };
+  readonly pull_request?: {
+    readonly number?: number;
+    readonly head?: { readonly sha?: string };
+  };
+}
+
+export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOptions = {}): GitHubWebhookHandler {
+  const webhookSecret = options.webhookSecret ?? options.env?.GITHUB_WEBHOOK_SECRET ?? 'webhook-secret';
+  const store = options.store ?? (options.env
+    ? createReviewStateStore({ databasePath: options.env.DATABASE_PATH })
+    : createReviewStateStore({ databasePath: ':memory:' }));
+
+  const reviewRunner = options.reviewRunner ?? (() => {
+    if (options.installationClientFactory) {
+      return createReviewRunner({
+        store,
+        installationClientFactory: options.installationClientFactory,
+      });
+    }
+
+    if (options.env) {
+      return createReviewRunner({
+        store,
+        installationClientFactory: createGitHubInstallationClientFactory({
+          env: {
+            GITHUB_APP_ID: options.env.GITHUB_APP_ID,
+            GITHUB_APP_PRIVATE_KEY: options.env.GITHUB_APP_PRIVATE_KEY,
+          },
+        }),
+      });
+    }
+
+    return {
+      async schedulePullRequestReview(input) {
+        const runId = `run_${input.deliveryId}`;
+        const existingRun = store.findReviewRunByIdentity({
+          repository: input.repository,
+          pullRequestNumber: input.pullRequestNumber,
+          headSha: input.headSha,
+        });
+
+        if (existingRun) {
+          return {
+            status: 'duplicate' as const,
+            reviewRunId: existingRun.id,
+            ...(existingRun.reviewRequest ? { reviewRequest: existingRun.reviewRequest } : {}),
+          };
+        }
+
+        const run = store.createReviewRun({
+          id: runId,
+          deliveryId: input.deliveryId,
+          repository: input.repository,
+          pullRequestNumber: input.pullRequestNumber,
+          headSha: input.headSha,
+          installationId: input.installationId,
+          phase: 'queued',
+          status: 'queued',
+        });
+
+        return {
+          status: 'queued' as const,
+          reviewRunId: run.id,
+        };
+      },
+    };
+  })();
+
   return {
-    async handleDelivery(_input) {
-      throw new Error('S01_WEBHOOK_HANDLER_NOT_IMPLEMENTED');
+    async handleDelivery(input) {
+      verifySignature({ body: input.body, signature: input.signature, secret: webhookSecret });
+
+      if (input.eventName !== 'pull_request') {
+        throw new GitHubWebhookError('UNSUPPORTED_WEBHOOK_EVENT', 'Only pull_request webhook deliveries are supported');
+      }
+
+      const payload = parsePullRequestPayload(input.body);
+
+      if (!SUPPORTED_PULL_REQUEST_ACTIONS.has(payload.action)) {
+        throw new GitHubWebhookError('UNSUPPORTED_WEBHOOK_EVENT', `Unsupported pull_request action: ${payload.action}`);
+      }
+
+      const createdDelivery = store.createWebhookDelivery({
+        deliveryId: input.deliveryId,
+        eventName: input.eventName,
+        action: payload.action,
+        repository: payload.repository,
+        pullRequestNumber: payload.pullRequestNumber,
+        headSha: payload.headSha,
+        installationId: payload.installationId,
+      });
+
+      if (!createdDelivery.created && createdDelivery.record.reviewRunId) {
+        return {
+          status: 'accepted',
+          deliveryId: input.deliveryId,
+          reviewRunId: createdDelivery.record.reviewRunId,
+        };
+      }
+
+      try {
+        const scheduled = await reviewRunner.schedulePullRequestReview({
+          deliveryId: input.deliveryId,
+          installationId: payload.installationId,
+          repository: payload.repository,
+          pullRequestNumber: payload.pullRequestNumber,
+          headSha: payload.headSha,
+        });
+
+        store.markWebhookDeliveryAccepted(input.deliveryId, scheduled.reviewRunId);
+
+        return {
+          status: 'accepted',
+          deliveryId: input.deliveryId,
+          reviewRunId: scheduled.reviewRunId,
+        };
+      } catch (error) {
+        const errorCode = error instanceof Error && 'code' in error ? String(error.code) : 'REVIEW_RUNNER_FAILED';
+        const errorMessage = error instanceof Error ? error.message : 'Review runner failed';
+        store.markWebhookDeliveryFailed(input.deliveryId, errorCode, errorMessage);
+        throw error;
+      }
     },
+  };
+}
+
+function verifySignature(input: { body: string; signature: string; secret: string }): void {
+  const expected = `sha256=${crypto.createHmac('sha256', input.secret).update(input.body).digest('hex')}`;
+  const receivedBuffer = Buffer.from(input.signature);
+  const expectedBuffer = Buffer.from(expected);
+
+  if (receivedBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(receivedBuffer, expectedBuffer)) {
+    throw new GitHubWebhookError('INVALID_WEBHOOK_SIGNATURE', 'Webhook signature did not match');
+  }
+}
+
+function parsePullRequestPayload(body: string): {
+  action: string;
+  installationId: number;
+  repository: string;
+  pullRequestNumber: number;
+  headSha: string;
+} {
+  let payload: PullRequestWebhookPayload;
+
+  try {
+    payload = JSON.parse(body) as PullRequestWebhookPayload;
+  } catch {
+    throw new GitHubWebhookError('INVALID_WEBHOOK_PAYLOAD', 'Webhook payload was not valid JSON');
+  }
+
+  const action = payload.action;
+  const installationId = payload.installation?.id;
+  const repository = payload.repository?.full_name;
+  const pullRequestNumber = payload.pull_request?.number ?? payload.number;
+  const headSha = payload.pull_request?.head?.sha;
+
+  if (
+    typeof action !== 'string'
+    || typeof installationId !== 'number'
+    || typeof repository !== 'string'
+    || typeof pullRequestNumber !== 'number'
+    || typeof headSha !== 'string'
+  ) {
+    throw new GitHubWebhookError('INVALID_WEBHOOK_PAYLOAD', 'Webhook payload was missing required pull_request fields');
+  }
+
+  return {
+    action,
+    installationId,
+    repository,
+    pullRequestNumber,
+    headSha,
   };
 }
