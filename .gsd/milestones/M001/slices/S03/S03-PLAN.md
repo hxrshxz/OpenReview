@@ -54,7 +54,7 @@
   - Do: Add a minimal CLI command surface, reuse the shared review engine/provider path, render status/findings/diagnostics locally, and define stable exit-code behavior for success/partial/failure.
   - Verify: `npm test -- tests/cli/output-renderer.test.ts tests/integration/s03-cli-review.test.ts`
   - Done when: The CLI can execute the shared review engine locally and render stable, inspectable output.
-- [ ] **T04: Verify CLI parity and document local usage** `est:1h`
+- [x] **T04: Verify CLI parity and document local usage** `est:1h`
   - Why: S03 closes only when the real CLI path is exercised truthfully and documented for a future agent or user.
   - Files: `scripts/verify-s03.ts`, `docs/uat/s03-local-cli-review-parity.md`, `package.json`
   - Do: Add a real S03 verify script that exercises the CLI entrypoint across supported modes and document the manual local proof path.
