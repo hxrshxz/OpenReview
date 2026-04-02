@@ -26,6 +26,7 @@ export interface CreateReviewRunnerOptions {
   readonly store: ReviewStateStore;
   readonly installationClientFactory: GitHubInstallationClientFactory;
   readonly reviewEngine?: ReviewEngine;
+  readonly onRunCreated?: (run: ReviewRunRecord) => Promise<void> | void;
 }
 
 export class ReviewRunnerError extends Error {
@@ -67,6 +68,8 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
       });
 
       try {
+        await options.onRunCreated?.(run);
+
         const client = options.installationClientFactory.createInstallationClient(input.installationId);
         const reviewRequest = await buildGitHubReviewRequest({
           client,

@@ -10,7 +10,7 @@ Give solo developers and OSS maintainers a low-friction AI reviewer that can con
 
 ## Current State
 
-The repository is newly bootstrapped. No application code exists yet beyond git scaffolding. The project currently has a confirmed capability contract, milestone sequence, milestone contexts, and a detailed roadmap only for M001.
+S01 of M001 is now implemented locally. The repo contains a working Fastify/TypeScript backend with raw-body-safe webhook intake, canonical review contracts, an OpenRouter-backed review engine, SQLite-backed delivery/run/publication persistence, stable GitHub check/comment publication logic, structured run logs, fixture-replay verification, and a documented sandbox UAT path for the GitHub App review loop. The remaining M001 work is S02–S04: inline findings/commands/repo controls, local CLI parity, and self-host/final integration proof.
 
 ## Architecture / Key Patterns
 

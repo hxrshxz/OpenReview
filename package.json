@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:s01": "vitest run tests/review/review-engine.test.ts tests/github/webhook-handler.test.ts tests/integration/s01-review-loop.test.ts",
+    "inspect:runs": "tsx scripts/inspect-runs.ts",
     "verify:s01": "tsx scripts/verify-s01.ts"
   },
   "dependencies": {

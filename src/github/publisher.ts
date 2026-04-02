@@ -1,0 +1,406 @@
+import { createAppAuth } from '@octokit/auth-app';
+import { Octokit } from '@octokit/rest';
+
+import type { Env } from '../config/env.js';
+import type { ReviewResult } from '../review/review-engine.js';
+import type { ReviewPublicationRecord, ReviewRunRecord, ReviewStateStore } from '../storage/sqlite.js';
+
+const SUMMARY_MARKER = '<!-- openreview:summary -->';
+const CHECK_RUN_NAME = 'OpenReview';
+
+export interface GitHubPublisherClient {
+  createCheckRun(input: {
+    repository: string;
+    headSha: string;
+    status: 'in_progress' | 'completed';
+    conclusion?: 'success' | 'neutral' | 'failure';
+    output: { title: string; summary: string; text: string };
+  }): Promise<{ id: string }>;
+  updateCheckRun(input: {
+    repository: string;
+    checkRunId: string;
+    status: 'in_progress' | 'completed';
+    conclusion?: 'success' | 'neutral' | 'failure';
+    output: { title: string; summary: string; text: string };
+  }): Promise<{ id: string }>;
+  listIssueComments(input: { repository: string; issueNumber: number }): Promise<Array<{ id: string; body: string }>>;
+  createIssueComment(input: { repository: string; issueNumber: number; body: string }): Promise<{ id: string }>;
+  updateIssueComment(input: { repository: string; commentId: string; body: string }): Promise<{ id: string }>;
+}
+
+export interface GitHubPublisherClientFactory {
+  createInstallationClient(installationId: number): GitHubPublisherClient;
+}
+
+export interface CreateGitHubPublisherClientFactoryOptions {
+  readonly env: Pick<Env, 'GITHUB_APP_ID' | 'GITHUB_APP_PRIVATE_KEY'>;
+}
+
+export interface GitHubPublisher {
+  publishReviewStarted(reviewRunId: string): Promise<ReviewPublicationRecord>;
+  publishReviewRun(reviewRunId: string): Promise<ReviewPublicationRecord>;
+}
+
+export interface CreateGitHubPublisherOptions {
+  readonly store: ReviewStateStore;
+  readonly clientFactory: GitHubPublisherClientFactory;
+}
+
+export function createGitHubPublisherClientFactory(
+  options: CreateGitHubPublisherClientFactoryOptions,
+): GitHubPublisherClientFactory {
+  return {
+    createInstallationClient(installationId) {
+      const octokit = new Octokit({
+        authStrategy: createAppAuth,
+        auth: {
+          appId: options.env.GITHUB_APP_ID,
+          privateKey: options.env.GITHUB_APP_PRIVATE_KEY,
+          installationId,
+        },
+      });
+
+      return new OctokitPublisherClient(octokit);
+    },
+  };
+}
+
+export function createGitHubPublisher(options: CreateGitHubPublisherOptions): GitHubPublisher {
+  return {
+    async publishReviewStarted(reviewRunId) {
+      const run = requireRun(options.store, reviewRunId);
+      const client = options.clientFactory.createInstallationClient(run.installationId);
+      const priorPublication = options.store.findLatestPublicationForPullRequest({
+        repository: run.repository,
+        pullRequestNumber: run.pullRequestNumber,
+      });
+      const output = createInProgressOutput(run);
+
+      const checkRunId = priorPublication?.checkRunId
+        ? (await client.updateCheckRun({
+            repository: run.repository,
+            checkRunId: priorPublication.checkRunId,
+            status: 'in_progress',
+            output,
+          })).id
+        : (await client.createCheckRun({
+            repository: run.repository,
+            headSha: run.headSha,
+            status: 'in_progress',
+            output,
+          })).id;
+
+      return options.store.upsertReviewPublication({
+        reviewRunId,
+        checkRunId,
+        ...(priorPublication?.summaryCommentId ? { summaryCommentId: priorPublication.summaryCommentId } : {}),
+      });
+    },
+
+    async publishReviewRun(reviewRunId) {
+      const run = requireRun(options.store, reviewRunId);
+      const result = run.reviewResult ?? createMissingResultFallback(run);
+      const client = options.clientFactory.createInstallationClient(run.installationId);
+      const priorPublication = options.store.findLatestPublicationForPullRequest({
+        repository: run.repository,
+        pullRequestNumber: run.pullRequestNumber,
+      });
+      const currentPublication = options.store.findReviewPublication(reviewRunId);
+      const publicationSource = currentPublication ?? priorPublication;
+      const publicationState = determinePublicationState(result);
+      const output = createCompletedOutput(result, publicationState.status);
+      const summaryBody = createSummaryComment(run, result, publicationState.status);
+
+      const checkRunId = publicationSource?.checkRunId
+        ? (await client.updateCheckRun({
+            repository: run.repository,
+            checkRunId: publicationSource.checkRunId,
+            status: 'completed',
+            conclusion: publicationState.conclusion,
+            output,
+          })).id
+        : (await client.createCheckRun({
+            repository: run.repository,
+            headSha: run.headSha,
+            status: 'completed',
+            conclusion: publicationState.conclusion,
+            output,
+          })).id;
+
+      const summaryCommentId = publicationSource?.summaryCommentId
+        ? (await client.updateIssueComment({
+            repository: run.repository,
+            commentId: publicationSource.summaryCommentId,
+            body: summaryBody,
+          })).id
+        : await upsertStickyComment(client, run, summaryBody);
+
+      return options.store.upsertReviewPublication({
+        reviewRunId,
+        checkRunId,
+        summaryCommentId,
+      });
+    },
+  };
+}
+
+class OctokitPublisherClient implements GitHubPublisherClient {
+  constructor(private readonly octokit: Octokit) {}
+
+  async createCheckRun(input: {
+    repository: string;
+    headSha: string;
+    status: 'in_progress' | 'completed';
+    conclusion?: 'success' | 'neutral' | 'failure';
+    output: { title: string; summary: string; text: string };
+  }): Promise<{ id: string }> {
+    const { owner, repo } = splitRepository(input.repository);
+    const response = await this.octokit.rest.checks.create({
+      owner,
+      repo,
+      name: CHECK_RUN_NAME,
+      head_sha: input.headSha,
+      status: input.status,
+      ...(input.conclusion ? { conclusion: input.conclusion } : {}),
+      output: input.output,
+    });
+
+    return { id: String(response.data.id) };
+  }
+
+  async updateCheckRun(input: {
+    repository: string;
+    checkRunId: string;
+    status: 'in_progress' | 'completed';
+    conclusion?: 'success' | 'neutral' | 'failure';
+    output: { title: string; summary: string; text: string };
+  }): Promise<{ id: string }> {
+    const { owner, repo } = splitRepository(input.repository);
+    const response = await this.octokit.rest.checks.update({
+      owner,
+      repo,
+      check_run_id: Number(input.checkRunId),
+      status: input.status,
+      ...(input.conclusion ? { conclusion: input.conclusion } : {}),
+      output: input.output,
+    });
+
+    return { id: String(response.data.id) };
+  }
+
+  async listIssueComments(input: { repository: string; issueNumber: number }): Promise<Array<{ id: string; body: string }>> {
+    const { owner, repo } = splitRepository(input.repository);
+    const comments = await this.octokit.paginate(this.octokit.rest.issues.listComments, {
+      owner,
+      repo,
+      issue_number: input.issueNumber,
+      per_page: 100,
+    });
+
+    return comments.map((comment) => ({
+      id: String(comment.id),
+      body: comment.body ?? '',
+    }));
+  }
+
+  async createIssueComment(input: { repository: string; issueNumber: number; body: string }): Promise<{ id: string }> {
+    const { owner, repo } = splitRepository(input.repository);
+    const response = await this.octokit.rest.issues.createComment({
+      owner,
+      repo,
+      issue_number: input.issueNumber,
+      body: input.body,
+    });
+
+    return { id: String(response.data.id) };
+  }
+
+  async updateIssueComment(input: { repository: string; commentId: string; body: string }): Promise<{ id: string }> {
+    const { owner, repo } = splitRepository(input.repository);
+    const response = await this.octokit.rest.issues.updateComment({
+      owner,
+      repo,
+      comment_id: Number(input.commentId),
+      body: input.body,
+    });
+
+    return { id: String(response.data.id) };
+  }
+}
+
+function requireRun(store: ReviewStateStore, reviewRunId: string): ReviewRunRecord {
+  const run = store.findReviewRun(reviewRunId);
+
+  if (!run) {
+    throw new Error(`Review run not found: ${reviewRunId}`);
+  }
+
+  return run;
+}
+
+async function upsertStickyComment(
+  client: GitHubPublisherClient,
+  run: ReviewRunRecord,
+  body: string,
+): Promise<string> {
+  const existing = (await client.listIssueComments({
+    repository: run.repository,
+    issueNumber: run.pullRequestNumber,
+  })).find((comment) => comment.body.includes(SUMMARY_MARKER));
+
+  if (existing) {
+    return (await client.updateIssueComment({
+      repository: run.repository,
+      commentId: existing.id,
+      body,
+    })).id;
+  }
+
+  return (await client.createIssueComment({
+    repository: run.repository,
+    issueNumber: run.pullRequestNumber,
+    body,
+  })).id;
+}
+
+function createInProgressOutput(run: ReviewRunRecord): { title: string; summary: string; text: string } {
+  return {
+    title: 'OpenReview is analyzing this pull request',
+    summary: `Review run ${run.id} is collecting context and generating review output.`,
+    text: `Repository: ${run.repository}\nPull Request: #${run.pullRequestNumber}\nHead SHA: ${run.headSha}`,
+  };
+}
+
+function createCompletedOutput(
+  result: ReviewResult,
+  status: 'success' | 'partial' | 'failed',
+): { title: string; summary: string; text: string } {
+  return {
+    title: status === 'failed'
+      ? 'OpenReview could not complete successfully'
+      : status === 'partial'
+        ? 'OpenReview completed with degraded output'
+        : 'OpenReview completed successfully',
+    summary: result.summary,
+    text: renderFindingsAndDiagnostics(result),
+  };
+}
+
+function createSummaryComment(
+  run: ReviewRunRecord,
+  result: ReviewResult,
+  status: 'success' | 'partial' | 'failed',
+): string {
+  const statusLabel = status === 'success' ? 'success' : status === 'partial' ? 'partial' : 'failure';
+
+  return [
+    SUMMARY_MARKER,
+    `## OpenReview — ${statusLabel}`,
+    '',
+    `Run: \`${run.id}\``,
+    `Head SHA: \`${run.headSha}\``,
+    '',
+    result.summary,
+    '',
+    renderFindingsSection(result),
+    '',
+    renderDiagnosticsSection(result),
+  ].join('\n');
+}
+
+function renderFindingsSection(result: ReviewResult): string {
+  if (result.findings.length === 0) {
+    return 'No actionable findings were reported.';
+  }
+
+  return [
+    '### Findings',
+    ...result.findings.map((finding) => `- **${finding.severity.toUpperCase()}** ${finding.path}:${finding.line} — ${finding.title}\n  ${finding.body}`),
+  ].join('\n');
+}
+
+function renderDiagnosticsSection(result: ReviewResult): string {
+  const diagnostics = result.diagnostics;
+
+  if (!diagnostics) {
+    return 'Diagnostics: none';
+  }
+
+  const lines = ['### Diagnostics'];
+
+  if (diagnostics.provider) {
+    lines.push(`- provider: ${diagnostics.provider}`);
+  }
+
+  if (diagnostics.model) {
+    lines.push(`- model: ${diagnostics.model}`);
+  }
+
+  if (diagnostics.errorCode) {
+    lines.push(`- errorCode: ${diagnostics.errorCode}`);
+  }
+
+  if (diagnostics.message) {
+    lines.push(`- message: ${diagnostics.message}`);
+  }
+
+  if (diagnostics.warnings && diagnostics.warnings.length > 0) {
+    lines.push(`- warnings: ${diagnostics.warnings.join('; ')}`);
+  }
+
+  if (typeof diagnostics.latencyMs === 'number') {
+    lines.push(`- latencyMs: ${diagnostics.latencyMs}`);
+  }
+
+  return lines.join('\n');
+}
+
+function renderFindingsAndDiagnostics(result: ReviewResult): string {
+  return [renderFindingsSection(result), '', renderDiagnosticsSection(result)].join('\n');
+}
+
+function determinePublicationState(result: ReviewResult): {
+  status: 'success' | 'partial' | 'failed';
+  conclusion: 'success' | 'neutral' | 'failure';
+} {
+  if (result.outcome === 'failure') {
+    return {
+      status: 'failed',
+      conclusion: 'failure',
+    };
+  }
+
+  if (result.diagnostics?.errorCode || (result.diagnostics?.warnings?.length ?? 0) > 0) {
+    return {
+      status: 'partial',
+      conclusion: 'neutral',
+    };
+  }
+
+  return {
+    status: 'success',
+    conclusion: 'success',
+  };
+}
+
+function createMissingResultFallback(run: ReviewRunRecord): ReviewResult {
+  return {
+    outcome: 'failure',
+    summary: 'OpenReview did not persist a review result for this run.',
+    findings: [],
+    diagnostics: {
+      errorCode: 'PROVIDER_REQUEST_FAILED',
+      message: `Missing persisted review result for run ${run.id}`,
+    },
+  };
+}
+
+function splitRepository(repository: string): { owner: string; repo: string } {
+  const [owner, repo] = repository.split('/');
+
+  if (!owner || !repo) {
+    throw new Error(`Invalid repository name: ${repository}`);
+  }
+
+  return { owner, repo };
+}

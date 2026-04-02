@@ -50,7 +50,7 @@ This milestone is complete only when all are true:
 
 ## Slices
 
-- [ ] **S01: GitHub App review loop** `risk:high` `depends:[]`
+- [x] **S01: GitHub App review loop** `risk:high` `depends:[]`
   > After this: a connected test repository can install the GitHub App, open or update a PR, and receive a check status plus PR summary from a BYOK OpenRouter-backed review run.
 
 - [ ] **S02: Inline findings, commands, and repo controls** `risk:medium` `depends:[S01]`

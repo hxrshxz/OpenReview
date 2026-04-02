@@ -56,7 +56,7 @@
   - Do: Add SQLite-backed delivery/run/publication tables, implement GitHub App + installation client factories, verify `X-Hub-Signature-256` against the raw body, filter supported PR actions, dedupe by delivery id, fetch PR metadata/files/raw diff, and persist run state keyed by repo/pr/headSha.
   - Verify: `npm test -- tests/github/webhook-handler.test.ts tests/jobs/review-runner.test.ts`
   - Done when: Supported webhook deliveries create persisted runs with canonical `ReviewRequest` payloads, invalid signatures are rejected, and duplicate deliveries or stale head SHAs do not spawn duplicate work.
-- [ ] **T04: Publish GitHub results, expose diagnostics, and prove the composed loop** `est:1h`
+- [x] **T04: Publish GitHub results, expose diagnostics, and prove the composed loop** `est:1h`
   - Why: S01 closes only when the backend can publish GitHub-visible output, surface inspectable diagnostics, and prove the loop with automated fixture replay plus a truthful sandbox UAT path.
   - Files: `src/github/publisher.ts`, `src/observability/logger.ts`, `src/http/server.ts`, `scripts/verify-s01.ts`, `docs/uat/s01-github-app-review-loop.md`
   - Do: Implement the stable `OpenReview` check run + sticky summary comment publisher, wire structured logs and run inspection surfaces, compose the Fastify server/runtime, add fixture-replay and inspect scripts, and document the live GitHub App install/open/update PR walkthrough for sandbox verification.
