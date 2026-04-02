@@ -1,0 +1,19 @@
+# Decisions Register
+
+<!-- Append-only. Never edit or remove existing rows.
+     To reverse a decision, add a new row that supersedes it.
+     Read this file at the start of any planning or research phase. -->
+
+| # | When | Scope | Decision | Choice | Rationale | Revisable? |
+|---|------|-------|----------|--------|-----------|------------|
+| D001 | M001 | arch | Primary product delivery model | Hosted backend + GitHub App + local CLI | Best fit for the desired low-friction CodeRabbit-style repo experience while preserving a local review loop. | No |
+| D002 | M001 | integration | Initial repository host | GitHub first | Keeps the first integration focused and aligned with the pull-request review goal. | Yes — if host expansion is prioritized later |
+| D003 | M001 | data | Model/API credential ownership | User brings provider keys (BYOK) | Fastest path to broad provider flexibility without forcing OpenReview to own model billing immediately. | Yes — if a managed-model offering becomes a product requirement |
+| D004 | M001 | arch | Initial provider strategy | OpenRouter-first with provider abstraction | Proves one live provider path quickly while preserving the architecture for broader support later. | No |
+| D005 | M001 | pattern | First review contract | Actionable bug/risk findings with inline comments + PR summary | Establishes a serious review baseline and avoids early style-noise product drift. | Yes — once core trust is established |
+| D006 | M001 | pattern | Initial repo understanding depth | Repo config + instructions before deep indexing/memory | Gives practical repo awareness without overbuilding context infrastructure before the core loop works. | Yes — if later milestones justify deeper indexing |
+| D007 | M001 | operability | Failure visibility surface | GitHub check status + summary note | Users must be able to see success, failure, and partial-failure states directly in GitHub. | No |
+| D008 | M001 | product | Review trigger model | Automatic + manual + basic PR commands | The expected review-bot experience is both hands-off and interactive. | Yes — command surface may expand later |
+| D009 | M001 | scope | First-user focus | Solo developers and OSS maintainers | Matches the open-source product positioning and early adoption path. | Yes — if later milestones prioritize teams/org controls |
+| D010 | M001 | launchability | Open-source posture | Hybrid from day one: OSS core with self-hostable path while preserving managed potential | Aligns the product with the desired OpenCode-like openness without closing off a lower-friction hosted offering. | No |
+| D011 | M001 | operability | Early review policy depth | Basic limits + repo config, not a full policy system | Keeps early controls useful without dragging M001 into enterprise governance scope. | Yes — if larger-team requirements emerge |
