@@ -21,7 +21,8 @@
     "verify:s03": "tsx scripts/verify-s03.ts",
     "verify:m001": "tsx scripts/verify-m001.ts",
     "verify:m002-s01": "tsx scripts/verify-m002-s01.ts",
-    "verify:m002-s02": "tsx scripts/verify-m002-s02.ts"
+    "verify:m002-s02": "tsx scripts/verify-m002-s02.ts",
+    "verify:m002": "tsx scripts/verify-m002.ts"
   },
   "dependencies": {
     "@octokit/auth-app": "^8.2.0",
