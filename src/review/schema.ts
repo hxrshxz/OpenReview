@@ -8,6 +8,22 @@ const reviewRequestFileSchema = z.object({
   deletions: z.number().int().nonnegative().optional(),
 });
 
+const reviewRequestPolicySchema = z.object({
+  instructions: z.string().min(1).optional(),
+  paths: z.object({
+    include: z.array(z.string().min(1)).optional(),
+    exclude: z.array(z.string().min(1)).optional(),
+  }).optional(),
+  triggers: z.object({
+    automatic: z.boolean().optional(),
+    commands: z.boolean().optional(),
+  }).optional(),
+  limits: z.object({
+    maxFiles: z.number().int().positive().optional(),
+    maxDiffLines: z.number().int().positive().optional(),
+  }).optional(),
+});
+
 export const reviewRequestSchema = z.object({
   repository: z.string().min(1, 'Repository is required'),
   pullRequestNumber: z.number().int().positive('Pull request number must be positive'),
@@ -16,6 +32,7 @@ export const reviewRequestSchema = z.object({
   body: z.string(),
   diff: z.string().min(1, 'Diff is required'),
   files: z.array(reviewRequestFileSchema).optional(),
+  reviewPolicy: reviewRequestPolicySchema.optional(),
 });
 
 export const reviewFindingSchema = z.object({
@@ -81,6 +98,36 @@ function normalizeReviewRequestFile(file: z.output<typeof reviewRequestFileSchem
   };
 }
 
+function normalizeReviewRequestPolicy(policy: z.output<typeof reviewRequestPolicySchema>) {
+  return {
+    ...(policy.instructions ? { instructions: policy.instructions } : {}),
+    ...(policy.paths
+      ? {
+          paths: {
+            ...(policy.paths.include ? { include: policy.paths.include } : {}),
+            ...(policy.paths.exclude ? { exclude: policy.paths.exclude } : {}),
+          },
+        }
+      : {}),
+    ...(policy.triggers
+      ? {
+          triggers: {
+            ...(typeof policy.triggers.automatic === 'boolean' ? { automatic: policy.triggers.automatic } : {}),
+            ...(typeof policy.triggers.commands === 'boolean' ? { commands: policy.triggers.commands } : {}),
+          },
+        }
+      : {}),
+    ...(policy.limits
+      ? {
+          limits: {
+            ...(typeof policy.limits.maxFiles === 'number' ? { maxFiles: policy.limits.maxFiles } : {}),
+            ...(typeof policy.limits.maxDiffLines === 'number' ? { maxDiffLines: policy.limits.maxDiffLines } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
 function normalizeReviewUsage(usage: z.output<typeof reviewUsageSchema>) {
   return {
     ...(typeof usage.promptTokens === 'number' ? { promptTokens: usage.promptTokens } : {}),
@@ -120,6 +167,7 @@ export function parseReviewRequest(input: unknown): ReviewRequest {
     body: parsed.data.body,
     diff: parsed.data.diff,
     ...(parsed.data.files ? { files: parsed.data.files.map(normalizeReviewRequestFile) } : {}),
+    ...(parsed.data.reviewPolicy ? { reviewPolicy: normalizeReviewRequestPolicy(parsed.data.reviewPolicy) } : {}),
   };
 }
 

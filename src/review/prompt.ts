@@ -36,11 +36,22 @@ export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
         .join('\n')
     : '(not provided)';
 
+  const reviewPolicySummary = request.reviewPolicy
+    ? [
+        request.reviewPolicy.instructions ? `Instructions: ${request.reviewPolicy.instructions}` : 'Instructions: (none)',
+        request.reviewPolicy.paths?.include ? `Included paths: ${request.reviewPolicy.paths.include.join(', ')}` : 'Included paths: (all)',
+        request.reviewPolicy.paths?.exclude ? `Excluded paths: ${request.reviewPolicy.paths.exclude.join(', ')}` : 'Excluded paths: (none)',
+        request.reviewPolicy.limits?.maxFiles ? `Max files: ${request.reviewPolicy.limits.maxFiles}` : null,
+        request.reviewPolicy.limits?.maxDiffLines ? `Max diff lines: ${request.reviewPolicy.limits.maxDiffLines}` : null,
+      ].filter((line): line is string => line !== null).join('\n')
+    : 'No repo-specific review policy was provided.';
+
   return {
     responseSchema: REVIEW_OUTPUT_CONTRACT,
     system: [
       'You are OpenReview, a senior code reviewer focused on high-signal bug and risk detection.',
       'Review the provided pull request context and only surface actionable issues that could break correctness, security, reliability, or maintainability.',
+      'Follow any repo-specific instructions and path constraints when deciding what to review.',
       REVIEW_OUTPUT_CONTRACT,
     ].join('\n\n'),
     user: [
@@ -49,6 +60,8 @@ export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
       `Head SHA: ${request.headSha}`,
       `Title: ${request.title}`,
       `Body: ${request.body.trim() === '' ? '(empty)' : request.body}`,
+      'Repo Review Policy:',
+      reviewPolicySummary,
       'Changed Files:',
       fileSummary,
       'Unified Diff:',
