@@ -44,6 +44,7 @@ export interface ReviewPublicationRecord {
   readonly summaryCommentId?: string;
   readonly inlineCommentIds?: readonly string[];
   readonly inlineErrorCode?: string;
+  readonly supersededByRunId?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -92,8 +93,9 @@ export interface ReviewStateStore {
     inlineCommentIds?: readonly string[];
     inlineErrorCode?: string;
   }): ReviewPublicationRecord;
+  markPublicationSuperseded(reviewRunId: string, supersededByRunId: string): void;
   findReviewPublication(reviewRunId: string): ReviewPublicationRecord | null;
-  findLatestPublicationForPullRequest(input: { repository: string; pullRequestNumber: number }): ReviewPublicationRecord | null;
+  findLatestPublicationForPullRequest(input: { repository: string; pullRequestNumber: number; excludeReviewRunId?: string }): ReviewPublicationRecord | null;
   listWebhookDeliveries(): WebhookDeliveryRecord[];
   listReviewRuns(): ReviewRunRecord[];
   listReviewPublications(): ReviewPublicationRecord[];
@@ -149,11 +151,16 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
       summary_comment_id TEXT,
       inline_comment_ids_json TEXT,
       inline_error_code TEXT,
+      superseded_by_run_id TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       FOREIGN KEY (review_run_id) REFERENCES review_runs (id)
     );
   `);
+
+  ensureColumn(db, 'review_publications', 'inline_comment_ids_json', 'TEXT');
+  ensureColumn(db, 'review_publications', 'inline_error_code', 'TEXT');
+  ensureColumn(db, 'review_publications', 'superseded_by_run_id', 'TEXT');
 
   const insertDelivery = db.prepare(`
     INSERT INTO webhook_deliveries (
@@ -246,12 +253,20 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
       inline_error_code = COALESCE(excluded.inline_error_code, review_publications.inline_error_code),
       updated_at = excluded.updated_at
   `);
+  const markPublicationSuperseded = db.prepare(`
+    UPDATE review_publications
+    SET superseded_by_run_id = @supersededByRunId,
+        updated_at = @updatedAt
+    WHERE review_run_id = @reviewRunId
+  `);
   const selectPublicationByRunId = db.prepare(`SELECT * FROM review_publications WHERE review_run_id = ?`);
   const selectLatestPublicationForPullRequest = db.prepare(`
     SELECT rp.*
     FROM review_publications rp
     INNER JOIN review_runs rr ON rr.id = rp.review_run_id
-    WHERE rr.repository = @repository AND rr.pull_request_number = @pullRequestNumber
+    WHERE rr.repository = @repository
+      AND rr.pull_request_number = @pullRequestNumber
+      AND (@excludeReviewRunId IS NULL OR rp.review_run_id != @excludeReviewRunId)
     ORDER BY rr.created_at DESC
     LIMIT 1
   `);
@@ -362,13 +377,25 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
       return mapReviewPublication(selectPublicationByRunId.get(input.reviewRunId));
     },
 
+    markPublicationSuperseded(reviewRunId, supersededByRunId) {
+      markPublicationSuperseded.run({
+        reviewRunId,
+        supersededByRunId,
+        updatedAt: now().toISOString(),
+      });
+    },
+
     findReviewPublication(reviewRunId) {
       const row = selectPublicationByRunId.get(reviewRunId);
       return row ? mapReviewPublication(row) : null;
     },
 
     findLatestPublicationForPullRequest(input) {
-      const row = selectLatestPublicationForPullRequest.get(input);
+      const row = selectLatestPublicationForPullRequest.get({
+        repository: input.repository,
+        pullRequestNumber: input.pullRequestNumber,
+        excludeReviewRunId: input.excludeReviewRunId ?? null,
+      });
       return row ? mapReviewPublication(row) : null;
     },
 
@@ -442,9 +469,18 @@ function mapReviewPublication(row: unknown): ReviewPublicationRecord {
     ...(typeof record.summary_comment_id === 'string' ? { summaryCommentId: record.summary_comment_id } : {}),
     ...(inlineCommentIdsJson ? { inlineCommentIds: JSON.parse(inlineCommentIdsJson) as string[] } : {}),
     ...(typeof record.inline_error_code === 'string' ? { inlineErrorCode: record.inline_error_code } : {}),
+    ...(typeof record.superseded_by_run_id === 'string' ? { supersededByRunId: record.superseded_by_run_id } : {}),
     createdAt: String(record.created_at),
     updatedAt: String(record.updated_at),
   };
+}
+
+function ensureColumn(db: Database.Database, table: string, column: string, type: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<Record<string, unknown>>;
+  const hasColumn = columns.some((entry) => entry.name === column);
+  if (!hasColumn) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
 }
 
 function isSqliteConstraintError(error: unknown): boolean {

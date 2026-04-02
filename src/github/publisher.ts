@@ -36,6 +36,7 @@ export interface GitHubPublisherClient {
     side: 'RIGHT';
     body: string;
   }): Promise<{ id: string }>;
+  deleteReviewComment?(input: { repository: string; commentId: string }): Promise<void>;
 }
 
 export interface GitHubPublisherClientFactory {
@@ -111,12 +112,30 @@ export function createGitHubPublisher(options: CreateGitHubPublisherOptions): Gi
       const run = requireRun(options.store, reviewRunId);
       const result = run.reviewResult ?? createMissingResultFallback(run);
       const client = options.clientFactory.createInstallationClient(run.installationId);
+      const currentPublication = options.store.findReviewPublication(reviewRunId);
       const priorPublication = options.store.findLatestPublicationForPullRequest({
         repository: run.repository,
         pullRequestNumber: run.pullRequestNumber,
+        excludeReviewRunId: reviewRunId,
       });
-      const currentPublication = options.store.findReviewPublication(reviewRunId);
       const publicationSource = currentPublication ?? priorPublication;
+      if (
+        priorPublication
+        && priorPublication.reviewRunId !== reviewRunId
+        && priorPublication.inlineCommentIds
+        && priorPublication.inlineCommentIds.length > 0
+        && client.deleteReviewComment
+      ) {
+        for (const commentId of priorPublication.inlineCommentIds) {
+          await client.deleteReviewComment({
+            repository: run.repository,
+            commentId,
+          });
+        }
+
+        options.store.markPublicationSuperseded(priorPublication.reviewRunId, reviewRunId);
+      }
+
       const inlinePublisherClient = client.createReviewComment ? { createReviewComment: client.createReviewComment.bind(client) } : null;
       const inlinePublication = run.reviewRequest && inlinePublisherClient && result.findings.length > 0
         ? await createInlineFindingPublisher({ client: inlinePublisherClient }).publish({
@@ -271,6 +290,15 @@ class OctokitPublisherClient implements GitHubPublisherClient {
     });
 
     return { id: String(response.data.id) };
+  }
+
+  async deleteReviewComment(input: { repository: string; commentId: string }): Promise<void> {
+    const { owner, repo } = splitRepository(input.repository);
+    await this.octokit.rest.pulls.deleteReviewComment({
+      owner,
+      repo,
+      comment_id: Number(input.commentId),
+    });
   }
 }
 
