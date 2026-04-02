@@ -12,6 +12,23 @@ export class PullRequestCommandError extends Error {
   }
 }
 
-export function parsePullRequestCommand(_body: string): PullRequestCommand {
-  throw new Error('S02_COMMAND_HANDLER_NOT_IMPLEMENTED');
+export function parsePullRequestCommand(body: string): PullRequestCommand {
+  const trimmed = body.trim();
+
+  if (/^\/openreview\s+rerun$/i.test(trimmed)) {
+    return {
+      kind: 'rerun',
+    };
+  }
+
+  const reviewPathMatch = /^\/openreview\s+review\s+path\s+(.+)$/i.exec(trimmed);
+  const path = reviewPathMatch?.[1]?.trim();
+  if (path) {
+    return {
+      kind: 'review',
+      path,
+    };
+  }
+
+  throw new PullRequestCommandError();
 }

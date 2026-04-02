@@ -140,7 +140,7 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
       FOREIGN KEY (delivery_id) REFERENCES webhook_deliveries (delivery_id)
     );
 
-    CREATE UNIQUE INDEX IF NOT EXISTS review_runs_identity_idx
+    CREATE INDEX IF NOT EXISTS review_runs_identity_idx
       ON review_runs (repository, pull_request_number, head_sha);
 
     CREATE TABLE IF NOT EXISTS review_publications (

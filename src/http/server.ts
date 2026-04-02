@@ -85,7 +85,9 @@ export async function buildServerRuntime(options: BuildServerRuntimeOptions = {}
           deliveryId: input.deliveryId,
           repo: input.repository,
           prNumber: input.pullRequestNumber,
-          headSha: input.headSha,
+          headSha: input.headSha ?? storedRun?.headSha ?? 'unknown',
+          triggerSource: input.triggerSource ?? 'automatic',
+          ...(input.pathScope ? { pathScope: input.pathScope } : {}),
           phase: storedRun?.phase ?? 'unknown',
           status: storedRun?.status ?? 'unknown',
         });
@@ -96,7 +98,9 @@ export async function buildServerRuntime(options: BuildServerRuntimeOptions = {}
           deliveryId: input.deliveryId,
           repo: input.repository,
           prNumber: input.pullRequestNumber,
-          headSha: input.headSha,
+          headSha: input.headSha ?? 'unknown',
+          triggerSource: input.triggerSource ?? 'automatic',
+          ...(input.pathScope ? { pathScope: input.pathScope } : {}),
           errorCode: code,
           status: 'failed',
         });
@@ -109,6 +113,7 @@ export async function buildServerRuntime(options: BuildServerRuntimeOptions = {}
     webhookSecret: env.GITHUB_WEBHOOK_SECRET,
     store,
     reviewRunner,
+    installationClientFactory,
   });
 
   const app = await buildApp({

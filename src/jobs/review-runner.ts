@@ -8,7 +8,9 @@ export interface ScheduleReviewInput {
   readonly installationId: number;
   readonly repository: string;
   readonly pullRequestNumber: number;
-  readonly headSha: string;
+  readonly headSha?: string;
+  readonly pathScope?: string;
+  readonly triggerSource?: 'automatic' | 'command';
 }
 
 export interface ScheduleReviewResult {
@@ -42,11 +44,19 @@ export class ReviewRunnerError extends Error {
 export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRunner {
   return {
     async schedulePullRequestReview(input) {
-      const existingRun = options.store.findReviewRunByIdentity({
+      const client = options.installationClientFactory.createInstallationClient(input.installationId);
+      const resolvedHeadSha = input.headSha ?? (await client.getPullRequest({
         repository: input.repository,
         pullRequestNumber: input.pullRequestNumber,
-        headSha: input.headSha,
-      });
+      })).headSha;
+
+      const existingRun = input.triggerSource === 'command'
+        ? null
+        : options.store.findReviewRunByIdentity({
+            repository: input.repository,
+            pullRequestNumber: input.pullRequestNumber,
+            headSha: resolvedHeadSha,
+          });
 
       if (existingRun) {
         return {
@@ -61,7 +71,7 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
         deliveryId: input.deliveryId,
         repository: input.repository,
         pullRequestNumber: input.pullRequestNumber,
-        headSha: input.headSha,
+        headSha: resolvedHeadSha,
         installationId: input.installationId,
         phase: 'collecting_context',
         status: 'in_progress',
@@ -70,12 +80,12 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
       try {
         await options.onRunCreated?.(run);
 
-        const client = options.installationClientFactory.createInstallationClient(input.installationId);
         const reviewRequest = await buildGitHubReviewRequest({
           client,
           repository: input.repository,
           pullRequestNumber: input.pullRequestNumber,
-          expectedHeadSha: input.headSha,
+          expectedHeadSha: resolvedHeadSha,
+          ...(input.pathScope ? { pathScope: input.pathScope } : {}),
         });
 
         options.store.updateReviewRunContext(run.id, {
