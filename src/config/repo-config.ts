@@ -1,3 +1,21 @@
+import { z } from 'zod';
+
+const repoReviewConfigSchema = z.object({
+  instructions: z.string().min(1).optional(),
+  paths: z.object({
+    include: z.array(z.string().min(1)).optional(),
+    exclude: z.array(z.string().min(1)).optional(),
+  }).optional(),
+  triggers: z.object({
+    automatic: z.boolean().default(true),
+    commands: z.boolean().default(true),
+  }).optional(),
+  limits: z.object({
+    maxFiles: z.number().int().positive().optional(),
+    maxDiffLines: z.number().int().positive().optional(),
+  }).optional(),
+});
+
 export interface RepoReviewConfig {
   readonly instructions?: string;
   readonly paths?: {
@@ -25,6 +43,66 @@ export class RepoConfigValidationError extends Error {
   }
 }
 
-export function parseRepoReviewConfig(_input: unknown): RepoReviewConfig {
-  throw new Error('S02_REPO_CONFIG_NOT_IMPLEMENTED');
+export function parseRepoReviewConfig(input: unknown): RepoReviewConfig {
+  const parsed = repoReviewConfigSchema.safeParse(input);
+
+  if (!parsed.success) {
+    throw new RepoConfigValidationError(
+      parsed.error.issues.map((issue) => ({
+        path: issue.path.join('.') || 'root',
+        message: issue.message,
+      })),
+    );
+  }
+
+  return {
+    ...(parsed.data.instructions ? { instructions: parsed.data.instructions } : {}),
+    ...(parsed.data.paths
+      ? {
+          paths: {
+            ...(parsed.data.paths.include ? { include: parsed.data.paths.include } : {}),
+            ...(parsed.data.paths.exclude ? { exclude: parsed.data.paths.exclude } : {}),
+          },
+        }
+      : {}),
+    ...(parsed.data.triggers
+      ? {
+          triggers: {
+            automatic: parsed.data.triggers.automatic,
+            commands: parsed.data.triggers.commands,
+          },
+        }
+      : {}),
+    ...(parsed.data.limits
+      ? {
+          limits: {
+            ...(typeof parsed.data.limits.maxFiles === 'number' ? { maxFiles: parsed.data.limits.maxFiles } : {}),
+            ...(typeof parsed.data.limits.maxDiffLines === 'number'
+              ? { maxDiffLines: parsed.data.limits.maxDiffLines }
+              : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+export function isRepoPathIncluded(path: string, config: RepoReviewConfig | undefined): boolean {
+  const include = config?.paths?.include;
+  const exclude = config?.paths?.exclude;
+
+  if (include && include.length > 0 && !include.some((pattern) => matchesPattern(path, pattern))) {
+    return false;
+  }
+
+  if (exclude && exclude.some((pattern) => matchesPattern(path, pattern))) {
+    return false;
+  }
+
+  return true;
+}
+
+function matchesPattern(path: string, pattern: string): boolean {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(`^${escaped.replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*')}$`);
+  return regex.test(path);
 }
