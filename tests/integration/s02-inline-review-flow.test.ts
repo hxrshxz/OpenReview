@@ -1,0 +1,120 @@
+import crypto from 'node:crypto';
+
+import { describe, expect, it, vi } from 'vitest';
+
+import { buildServerRuntime } from '../../src/http/server.js';
+import type { ReviewEngine, ReviewResult } from '../../src/review/review-engine.js';
+import { makeTestEnv } from '../support/env.js';
+
+function sign(secret: string, body: string): string {
+  return `sha256=${crypto.createHmac('sha256', secret).update(body).digest('hex')}`;
+}
+
+describe('S02 inline-review flow contracts', () => {
+  it('shapes review input with repo policy and publishes inline comments while keeping stable summary/check surfaces', async () => {
+    const env = makeTestEnv({ DATABASE_PATH: ':memory:' });
+    const publisherClient = {
+      createCheckRun: vi.fn().mockResolvedValue({ id: 'check_1' }),
+      updateCheckRun: vi.fn().mockResolvedValue({ id: 'check_1' }),
+      listIssueComments: vi.fn().mockResolvedValue([]),
+      createIssueComment: vi.fn().mockResolvedValue({ id: 'comment_1' }),
+      updateIssueComment: vi.fn().mockResolvedValue({ id: 'comment_1' }),
+      createReviewComment: vi.fn().mockResolvedValue({ id: 'review_comment_1' }),
+    };
+    const installationClientFactory = {
+      createInstallationClient: vi.fn().mockReturnValue({
+        getPullRequest: vi.fn().mockResolvedValue({
+          title: 'PR 42',
+          body: 'Review loop integration fixture.',
+          headSha: 'abc123def456',
+        }),
+        listPullRequestFiles: vi.fn().mockResolvedValue([
+          {
+            path: '.openreview.yml',
+            additions: 8,
+            deletions: 0,
+          },
+          {
+            path: 'src/github/webhook-handler.ts',
+            additions: 4,
+            deletions: 1,
+          },
+          {
+            path: 'docs/readme.md',
+            additions: 3,
+            deletions: 0,
+          },
+        ]),
+        getPullRequestDiff: vi.fn().mockResolvedValue(
+          '@@ -1,2 +1,4 @@\n- verify(signature)\n+ verifySignature(signature, rawBody)\n',
+        ),
+      }),
+    };
+    const reviewEngine: ReviewEngine = {
+      review: vi.fn(async (): Promise<ReviewResult> => ({
+        outcome: 'success',
+        summary: 'Found one high-risk issue in the webhook path.',
+        findings: [
+          {
+            path: 'src/github/webhook-handler.ts',
+            line: 27,
+            severity: 'high',
+            title: 'Signature validation can be bypassed',
+            body: 'The raw body must be part of the signature verification input.',
+          },
+        ],
+      })),
+    };
+
+    const runtime = await buildServerRuntime({
+      env,
+      installationClientFactory,
+      publisherClientFactory: {
+        createInstallationClient: vi.fn().mockReturnValue(publisherClient),
+      },
+      reviewEngine,
+    });
+
+    try {
+      const body = JSON.stringify({
+        action: 'opened',
+        installation: { id: 7 },
+        number: 42,
+        pull_request: {
+          number: 42,
+          head: { sha: 'abc123def456' },
+        },
+        repository: { full_name: 'octo-org/openreview-fixtures' },
+      });
+
+      const response = await runtime.app.inject({
+        method: 'POST',
+        url: '/webhooks/github',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': 'pull_request',
+          'x-github-delivery': 'delivery-opened-s02-001',
+          'x-hub-signature-256': sign(env.GITHUB_WEBHOOK_SECRET, body),
+        },
+        payload: body,
+      });
+
+      expect(response.statusCode).toBe(202);
+      expect(reviewEngine.review).toHaveBeenCalledWith(
+        expect.objectContaining({
+          reviewPolicy: expect.objectContaining({
+            instructions: expect.any(String),
+            paths: expect.objectContaining({
+              include: ['src/github/**'],
+            }),
+          }),
+        }),
+      );
+      expect(publisherClient.createReviewComment).toHaveBeenCalledTimes(1);
+      expect(publisherClient.createIssueComment).toHaveBeenCalledTimes(1);
+      expect(publisherClient.createCheckRun).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime.close();
+    }
+  });
+});
