@@ -38,7 +38,7 @@
 
 ## Tasks
 
-- [ ] **T01: Bootstrap the Node service and write failing slice tests** `est:45m`
+- [x] **T01: Bootstrap the Node service and write failing slice tests** `est:45m`
   - Why: The repo is greenfield; S01 needs a runnable TypeScript/Vitest backend shell plus explicit failing assertions for the review loop before implementation starts.
   - Files: `package.json`, `tsconfig.json`, `src/http/app.ts`, `src/config/env.ts`, `tests/integration/s01-review-loop.test.ts`
   - Do: Initialize Node 20 + TypeScript + Vitest + Fastify app scaffolding, add env parsing and a minimal `/healthz` route, preserve raw-body-friendly request handling for the future webhook route, and create the named S01 tests so they fail on missing review-loop behavior instead of runner/setup errors.
