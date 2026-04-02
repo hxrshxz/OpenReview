@@ -81,9 +81,14 @@ export interface ReviewStateStore {
   updateReviewRunContext(reviewRunId: string, input: { phase: ReviewRunPhase; status: ReviewRunStatus; reviewRequest: ReviewRequest }): void;
   updateReviewRunResult(reviewRunId: string, input: { phase: ReviewRunPhase; status: ReviewRunStatus; reviewResult: ReviewResult }): void;
   failReviewRun(reviewRunId: string, input: { errorCode: string; errorMessage: string }): void;
+  findReviewRun(reviewRunId: string): ReviewRunRecord | null;
   findReviewRunByIdentity(input: { repository: string; pullRequestNumber: number; headSha: string }): ReviewRunRecord | null;
+  upsertReviewPublication(input: { reviewRunId: string; checkRunId?: string; summaryCommentId?: string }): ReviewPublicationRecord;
+  findReviewPublication(reviewRunId: string): ReviewPublicationRecord | null;
+  findLatestPublicationForPullRequest(input: { repository: string; pullRequestNumber: number }): ReviewPublicationRecord | null;
   listWebhookDeliveries(): WebhookDeliveryRecord[];
   listReviewRuns(): ReviewRunRecord[];
+  listReviewPublications(): ReviewPublicationRecord[];
   close(): void;
 }
 
@@ -205,6 +210,25 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
   `);
   const selectAllRuns = db.prepare(`SELECT * FROM review_runs ORDER BY created_at ASC`);
 
+  const upsertPublication = db.prepare(`
+    INSERT INTO review_publications (review_run_id, check_run_id, summary_comment_id, created_at, updated_at)
+    VALUES (@reviewRunId, @checkRunId, @summaryCommentId, @createdAt, @updatedAt)
+    ON CONFLICT(review_run_id) DO UPDATE SET
+      check_run_id = COALESCE(excluded.check_run_id, review_publications.check_run_id),
+      summary_comment_id = COALESCE(excluded.summary_comment_id, review_publications.summary_comment_id),
+      updated_at = excluded.updated_at
+  `);
+  const selectPublicationByRunId = db.prepare(`SELECT * FROM review_publications WHERE review_run_id = ?`);
+  const selectLatestPublicationForPullRequest = db.prepare(`
+    SELECT rp.*
+    FROM review_publications rp
+    INNER JOIN review_runs rr ON rr.id = rp.review_run_id
+    WHERE rr.repository = @repository AND rr.pull_request_number = @pullRequestNumber
+    ORDER BY rr.created_at DESC
+    LIMIT 1
+  `);
+  const selectAllPublications = db.prepare(`SELECT * FROM review_publications ORDER BY created_at ASC`);
+
   return {
     createWebhookDelivery(input) {
       const receivedAt = now().toISOString();
@@ -285,9 +309,37 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
       });
     },
 
+    findReviewRun(reviewRunId) {
+      const row = selectRunById.get(reviewRunId);
+      return row ? mapReviewRun(row) : null;
+    },
+
     findReviewRunByIdentity(input) {
       const row = selectRunByIdentity.get(input);
       return row ? mapReviewRun(row) : null;
+    },
+
+    upsertReviewPublication(input) {
+      const timestamp = now().toISOString();
+      upsertPublication.run({
+        reviewRunId: input.reviewRunId,
+        checkRunId: input.checkRunId ?? null,
+        summaryCommentId: input.summaryCommentId ?? null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+
+      return mapReviewPublication(selectPublicationByRunId.get(input.reviewRunId));
+    },
+
+    findReviewPublication(reviewRunId) {
+      const row = selectPublicationByRunId.get(reviewRunId);
+      return row ? mapReviewPublication(row) : null;
+    },
+
+    findLatestPublicationForPullRequest(input) {
+      const row = selectLatestPublicationForPullRequest.get(input);
+      return row ? mapReviewPublication(row) : null;
     },
 
     listWebhookDeliveries() {
@@ -296,6 +348,10 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
 
     listReviewRuns() {
       return selectAllRuns.all().map(mapReviewRun);
+    },
+
+    listReviewPublications() {
+      return selectAllPublications.all().map(mapReviewPublication);
     },
 
     close() {
@@ -341,6 +397,18 @@ function mapReviewRun(row: unknown): ReviewRunRecord {
     ...(reviewResultJson ? { reviewResult: JSON.parse(reviewResultJson) as ReviewResult } : {}),
     ...(typeof record.last_error_code === 'string' ? { lastErrorCode: record.last_error_code } : {}),
     ...(typeof record.last_error_message === 'string' ? { lastErrorMessage: record.last_error_message } : {}),
+    createdAt: String(record.created_at),
+    updatedAt: String(record.updated_at),
+  };
+}
+
+function mapReviewPublication(row: unknown): ReviewPublicationRecord {
+  const record = row as Record<string, unknown>;
+
+  return {
+    reviewRunId: String(record.review_run_id),
+    ...(typeof record.check_run_id === 'string' ? { checkRunId: record.check_run_id } : {}),
+    ...(typeof record.summary_comment_id === 'string' ? { summaryCommentId: record.summary_comment_id } : {}),
     createdAt: String(record.created_at),
     updatedAt: String(record.updated_at),
   };
