@@ -1,0 +1,6 @@
+node_modules
+dist
+.gsd/activity
+.git
+*.sqlite
+coverage
