@@ -48,7 +48,7 @@
   - Do: Add local git diff/file collection, load local `.openreview.yml`, and shape staged/worktree/branch inputs into canonical `ReviewRequest` values with repo policy applied.
   - Verify: `npm test -- tests/cli/local-review-request.test.ts tests/integration/s03-cli-review.test.ts`
   - Done when: Local diff modes produce validated canonical requests with policy-aware filtering/limits.
-- [ ] **T03: Add the CLI entrypoint and shared local result renderer** `est:1h`
+- [x] **T03: Add the CLI entrypoint and shared local result renderer** `est:1h`
   - Why: Parity requires a real user-facing CLI, not just internal request builders.
   - Files: `src/cli/command.ts`, `src/cli/output-renderer.ts`, `src/cli/main.ts`, `package.json`
   - Do: Add a minimal CLI command surface, reuse the shared review engine/provider path, render status/findings/diagnostics locally, and define stable exit-code behavior for success/partial/failure.
