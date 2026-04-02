@@ -1,6 +1,9 @@
+import { fileURLToPath } from 'node:url';
+
 import { loadEnv } from '../config/env.js';
 import { createOpenRouterProvider } from '../review/openrouter-provider.js';
 import { createReviewEngine, type ReviewEngine } from '../review/review-engine.js';
+import { parseOpenReviewCliArgs } from './command.js';
 import { buildLocalReviewRequest } from './local-review-request.js';
 import { renderLocalReviewResult } from './output-renderer.js';
 
@@ -12,7 +15,7 @@ export async function runOpenReviewCli(
   stdout: string;
   stderr: string;
 }> {
-  const parsed = parseArgs(args);
+  const parsed = parseOpenReviewCliArgs(args);
   const reviewEngine = options.reviewEngine ?? createReviewEngine(createOpenRouterProvider({ env: loadEnv() }));
   const request = await buildLocalReviewRequest({
     target: parsed.target,
@@ -28,42 +31,20 @@ export async function runOpenReviewCli(
   };
 }
 
-function parseArgs(args: string[]): {
-  target: { mode: 'staged' | 'worktree' | 'branch'; baseRef?: string };
-  cwd?: string;
-} {
-  const cwdIndex = args.indexOf('--cwd');
-  const cwd = cwdIndex >= 0 ? args[cwdIndex + 1] : undefined;
+async function main(): Promise<void> {
+  const result = await runOpenReviewCli(process.argv.slice(2));
 
-  if (args.includes('--staged')) {
-    return {
-      target: { mode: 'staged' },
-      ...(cwd ? { cwd } : {}),
-    };
+  if (result.stdout) {
+    process.stdout.write(`${result.stdout}\n`);
   }
 
-  if (args.includes('--worktree')) {
-    return {
-      target: { mode: 'worktree' },
-      ...(cwd ? { cwd } : {}),
-    };
+  if (result.stderr) {
+    process.stderr.write(`${result.stderr}\n`);
   }
 
-  const branchIndex = args.indexOf('--branch');
-  if (branchIndex >= 0) {
-    const baseRef = args[branchIndex + 1];
-    if (!baseRef) {
-      throw new Error('Branch mode requires a base ref');
-    }
+  process.exitCode = result.exitCode;
+}
 
-    return {
-      target: { mode: 'branch', baseRef },
-      ...(cwd ? { cwd } : {}),
-    };
-  }
-
-  return {
-    target: { mode: 'staged' },
-    ...(cwd ? { cwd } : {}),
-  };
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  void main();
 }

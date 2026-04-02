@@ -13,6 +13,7 @@
     "test:watch": "vitest",
     "test:s01": "vitest run tests/review/review-engine.test.ts tests/github/webhook-handler.test.ts tests/integration/s01-review-loop.test.ts",
     "inspect:runs": "tsx scripts/inspect-runs.ts",
+    "review:local": "tsx src/cli/main.ts",
     "verify:s01": "tsx scripts/verify-s01.ts",
     "verify:s02": "tsx scripts/verify-s02.ts"
   },
