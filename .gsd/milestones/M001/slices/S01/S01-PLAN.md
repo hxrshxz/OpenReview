@@ -44,7 +44,7 @@
   - Do: Initialize Node 20 + TypeScript + Vitest + Fastify app scaffolding, add env parsing and a minimal `/healthz` route, preserve raw-body-friendly request handling for the future webhook route, and create the named S01 tests so they fail on missing review-loop behavior instead of runner/setup errors.
   - Verify: `npm test -- tests/review/review-engine.test.ts tests/github/webhook-handler.test.ts tests/integration/s01-review-loop.test.ts` (expected red assertions for unimplemented S01 behavior; no setup/runtime failures)
   - Done when: The repo can run the slice tests under Vitest, `/healthz` responds from the app factory, and the remaining failures cleanly describe the S01 behavior still to implement.
-- [ ] **T02: Implement the typed review engine and OpenRouter adapter** `est:1h`
+- [x] **T02: Implement the typed review engine and OpenRouter adapter** `est:1h`
   - Why: S01 owns the shared review contracts and the first live BYOK/OpenRouter provider path that later GitHub and CLI flows must reuse.
   - Files: `src/review/contracts.ts`, `src/review/schema.ts`, `src/review/prompt.ts`, `src/review/openrouter-provider.ts`, `src/review/review-engine.ts`
   - Do: Define canonical `ReviewRequest` / `ReviewResult` types and validators, add the constrained bug/risk prompt, implement an OpenRouter-backed provider behind a narrow provider interface, and normalize malformed or missing-config responses into redacted diagnostics.
