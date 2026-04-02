@@ -23,6 +23,7 @@ export interface BuildGitHubReviewRequestInput {
   readonly repository: string;
   readonly pullRequestNumber: number;
   readonly expectedHeadSha: string;
+  readonly pathScope?: string;
 }
 
 export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestInput): Promise<ReviewRequest> {
@@ -54,9 +55,10 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
       );
     }
 
-    const filteredFiles = files.filter((file) => isRepoPathIncluded(file.path, repoConfig));
-    const maxFiles = repoConfig?.limits?.maxFiles ?? MAX_CHANGED_FILES;
-    const maxDiffLines = repoConfig?.limits?.maxDiffLines ?? MAX_DIFF_LINES;
+    const effectivePolicy = mergePathScope(repoConfig, input.pathScope);
+    const filteredFiles = files.filter((file) => isRepoPathIncluded(file.path, effectivePolicy));
+    const maxFiles = effectivePolicy?.limits?.maxFiles ?? MAX_CHANGED_FILES;
+    const maxDiffLines = effectivePolicy?.limits?.maxDiffLines ?? MAX_DIFF_LINES;
 
     return parseReviewRequest({
       repository: input.repository,
@@ -70,7 +72,7 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
         additions: file.additions,
         deletions: file.deletions,
       })),
-      ...(repoConfig ? { reviewPolicy: toReviewPolicy(repoConfig) } : {}),
+      ...(effectivePolicy ? { reviewPolicy: toReviewPolicy(effectivePolicy) } : {}),
     });
   } catch (error) {
     if (error instanceof GitHubReviewRequestError) {
@@ -100,5 +102,21 @@ function toReviewPolicy(config: RepoReviewConfig) {
     ...(config.paths ? { paths: config.paths } : {}),
     ...(config.triggers ? { triggers: config.triggers } : {}),
     ...(config.limits ? { limits: config.limits } : {}),
+  };
+}
+
+function mergePathScope(config: RepoReviewConfig | undefined, pathScope: string | undefined): RepoReviewConfig | undefined {
+  if (!config && !pathScope) {
+    return undefined;
+  }
+
+  return {
+    ...(config?.instructions ? { instructions: config.instructions } : {}),
+    paths: {
+      ...(pathScope ? { include: [pathScope] } : config?.paths?.include ? { include: config.paths.include } : {}),
+      ...(config?.paths?.exclude ? { exclude: config.paths.exclude } : {}),
+    },
+    ...(config?.triggers ? { triggers: config.triggers } : {}),
+    ...(config?.limits ? { limits: config.limits } : {}),
   };
 }

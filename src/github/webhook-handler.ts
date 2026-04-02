@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 
+import { parsePullRequestCommand } from './command-handler.js';
 import { createReviewRunner, type ReviewRunner } from '../jobs/review-runner.js';
 import { createReviewStateStore, type ReviewStateStore } from '../storage/sqlite.js';
 import type { Env } from '../config/env.js';
@@ -53,39 +54,49 @@ interface PullRequestWebhookPayload {
   };
 }
 
+interface IssueCommentWebhookPayload {
+  readonly action?: string;
+  readonly installation?: { readonly id?: number };
+  readonly repository?: { readonly full_name?: string };
+  readonly issue?: {
+    readonly number?: number;
+    readonly pull_request?: Record<string, unknown>;
+  };
+  readonly comment?: {
+    readonly body?: string;
+  };
+}
+
 export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOptions = {}): GitHubWebhookHandler {
   const webhookSecret = options.webhookSecret ?? options.env?.GITHUB_WEBHOOK_SECRET ?? 'webhook-secret';
   const store = options.store ?? (options.env
     ? createReviewStateStore({ databasePath: options.env.DATABASE_PATH })
     : createReviewStateStore({ databasePath: ':memory:' }));
+  const installationClientFactory = options.installationClientFactory ?? (options.env
+    ? createGitHubInstallationClientFactory({
+        env: {
+          GITHUB_APP_ID: options.env.GITHUB_APP_ID,
+          GITHUB_APP_PRIVATE_KEY: options.env.GITHUB_APP_PRIVATE_KEY,
+        },
+      })
+    : null);
 
   const reviewRunner = options.reviewRunner ?? (() => {
-    if (options.installationClientFactory) {
+    if (installationClientFactory) {
       return createReviewRunner({
         store,
-        installationClientFactory: options.installationClientFactory,
-      });
-    }
-
-    if (options.env) {
-      return createReviewRunner({
-        store,
-        installationClientFactory: createGitHubInstallationClientFactory({
-          env: {
-            GITHUB_APP_ID: options.env.GITHUB_APP_ID,
-            GITHUB_APP_PRIVATE_KEY: options.env.GITHUB_APP_PRIVATE_KEY,
-          },
-        }),
+        installationClientFactory,
       });
     }
 
     return {
       async schedulePullRequestReview(input) {
+        const resolvedHeadSha = input.headSha ?? `unresolved_${input.deliveryId}`;
         const runId = `run_${input.deliveryId}`;
         const existingRun = store.findReviewRunByIdentity({
           repository: input.repository,
           pullRequestNumber: input.pullRequestNumber,
-          headSha: input.headSha,
+          headSha: resolvedHeadSha,
         });
 
         if (existingRun) {
@@ -101,7 +112,7 @@ export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOp
           deliveryId: input.deliveryId,
           repository: input.repository,
           pullRequestNumber: input.pullRequestNumber,
-          headSha: input.headSha,
+          headSha: resolvedHeadSha,
           installationId: input.installationId,
           phase: 'queued',
           status: 'queued',
@@ -119,15 +130,26 @@ export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOp
     async handleDelivery(input) {
       verifySignature({ body: input.body, signature: input.signature, secret: webhookSecret });
 
-      if (input.eventName !== 'pull_request') {
-        throw new GitHubWebhookError('UNSUPPORTED_WEBHOOK_EVENT', 'Only pull_request webhook deliveries are supported');
+      const payload = input.eventName === 'pull_request'
+        ? parsePullRequestPayload(input.body)
+        : input.eventName === 'issue_comment'
+          ? parseIssueCommentPayload(input.body)
+          : null;
+
+      if (!payload) {
+        throw new GitHubWebhookError('UNSUPPORTED_WEBHOOK_EVENT', 'Only pull_request and issue_comment webhook deliveries are supported');
       }
 
-      const payload = parsePullRequestPayload(input.body);
-
-      if (!SUPPORTED_PULL_REQUEST_ACTIONS.has(payload.action)) {
+      if (payload.eventAction === 'pull_request' && !SUPPORTED_PULL_REQUEST_ACTIONS.has(payload.action)) {
         throw new GitHubWebhookError('UNSUPPORTED_WEBHOOK_EVENT', `Unsupported pull_request action: ${payload.action}`);
       }
+
+      const resolvedHeadSha = payload.headSha ?? await resolveHeadSha({
+        installationClientFactory,
+        installationId: payload.installationId,
+        repository: payload.repository,
+        pullRequestNumber: payload.pullRequestNumber,
+      });
 
       const createdDelivery = store.createWebhookDelivery({
         deliveryId: input.deliveryId,
@@ -135,7 +157,7 @@ export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOp
         action: payload.action,
         repository: payload.repository,
         pullRequestNumber: payload.pullRequestNumber,
-        headSha: payload.headSha,
+        headSha: resolvedHeadSha,
         installationId: payload.installationId,
       });
 
@@ -148,12 +170,15 @@ export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOp
       }
 
       try {
+        const pathScope = payload.eventAction === 'issue_comment' ? payload.pathScope : undefined;
         const scheduled = await reviewRunner.schedulePullRequestReview({
           deliveryId: input.deliveryId,
           installationId: payload.installationId,
           repository: payload.repository,
           pullRequestNumber: payload.pullRequestNumber,
-          headSha: payload.headSha,
+          headSha: resolvedHeadSha,
+          ...(pathScope ? { pathScope } : {}),
+          triggerSource: payload.eventAction === 'issue_comment' ? 'command' : 'automatic',
         });
 
         store.markWebhookDeliveryAccepted(input.deliveryId, scheduled.reviewRunId);
@@ -173,6 +198,23 @@ export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOp
   };
 }
 
+async function resolveHeadSha(input: {
+  installationClientFactory: GitHubInstallationClientFactory | null;
+  installationId: number;
+  repository: string;
+  pullRequestNumber: number;
+}): Promise<string> {
+  if (!input.installationClientFactory) {
+    throw new GitHubWebhookError('INVALID_WEBHOOK_PAYLOAD', 'Unable to resolve pull request head SHA for command delivery');
+  }
+
+  const client = input.installationClientFactory.createInstallationClient(input.installationId);
+  return (await client.getPullRequest({
+    repository: input.repository,
+    pullRequestNumber: input.pullRequestNumber,
+  })).headSha;
+}
+
 function verifySignature(input: { body: string; signature: string; secret: string }): void {
   const expected = `sha256=${crypto.createHmac('sha256', input.secret).update(input.body).digest('hex')}`;
   const receivedBuffer = Buffer.from(input.signature);
@@ -184,6 +226,7 @@ function verifySignature(input: { body: string; signature: string; secret: strin
 }
 
 function parsePullRequestPayload(body: string): {
+  eventAction: 'pull_request';
   action: string;
   installationId: number;
   repository: string;
@@ -215,10 +258,58 @@ function parsePullRequestPayload(body: string): {
   }
 
   return {
+    eventAction: 'pull_request',
     action,
     installationId,
     repository,
     pullRequestNumber,
     headSha,
+  };
+}
+
+function parseIssueCommentPayload(body: string): {
+  eventAction: 'issue_comment';
+  action: string;
+  installationId: number;
+  repository: string;
+  pullRequestNumber: number;
+  headSha?: string;
+  pathScope?: string;
+} {
+  let payload: IssueCommentWebhookPayload;
+
+  try {
+    payload = JSON.parse(body) as IssueCommentWebhookPayload;
+  } catch {
+    throw new GitHubWebhookError('INVALID_WEBHOOK_PAYLOAD', 'Webhook payload was not valid JSON');
+  }
+
+  const action = payload.action;
+  const installationId = payload.installation?.id;
+  const repository = payload.repository?.full_name;
+  const pullRequestNumber = payload.issue?.number;
+  const isPullRequestComment = Boolean(payload.issue?.pull_request);
+  const commentBody = payload.comment?.body;
+
+  if (
+    action !== 'created'
+    || typeof installationId !== 'number'
+    || typeof repository !== 'string'
+    || typeof pullRequestNumber !== 'number'
+    || !isPullRequestComment
+    || typeof commentBody !== 'string'
+  ) {
+    throw new GitHubWebhookError('INVALID_WEBHOOK_PAYLOAD', 'Webhook payload was missing required issue_comment fields');
+  }
+
+  const command = parsePullRequestCommand(commentBody);
+
+  return {
+    eventAction: 'issue_comment',
+    action,
+    installationId,
+    repository,
+    pullRequestNumber,
+    ...(command.kind === 'review' && command.path ? { pathScope: command.path } : {}),
   };
 }
