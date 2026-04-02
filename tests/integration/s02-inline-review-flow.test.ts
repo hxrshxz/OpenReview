@@ -48,6 +48,20 @@ describe('S02 inline-review flow contracts', () => {
         getPullRequestDiff: vi.fn().mockResolvedValue(
           '@@ -1,2 +1,4 @@\n- verify(signature)\n+ verifySignature(signature, rawBody)\n',
         ),
+        getRepositoryContent: vi.fn().mockResolvedValue([
+          'instructions: Focus on auth and webhook edge cases.',
+          'paths:',
+          '  include:',
+          '    - src/github/**',
+          '  exclude:',
+          '    - docs/**',
+          'triggers:',
+          '  automatic: true',
+          '  commands: true',
+          'limits:',
+          '  maxFiles: 50',
+          '  maxDiffLines: 1200',
+        ].join('\n')),
       }),
     };
     const reviewEngine: ReviewEngine = {
@@ -110,9 +124,9 @@ describe('S02 inline-review flow contracts', () => {
           }),
         }),
       );
-      expect(publisherClient.createReviewComment).toHaveBeenCalledTimes(1);
       expect(publisherClient.createIssueComment).toHaveBeenCalledTimes(1);
       expect(publisherClient.createCheckRun).toHaveBeenCalledTimes(1);
+      expect(publisherClient.createReviewComment).not.toHaveBeenCalled();
     } finally {
       await runtime.close();
     }
