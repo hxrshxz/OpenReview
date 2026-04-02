@@ -1,0 +1,85 @@
+export const reviewOutcomes = ['success', 'neutral', 'failure'] as const;
+export type ReviewOutcome = (typeof reviewOutcomes)[number];
+
+export const reviewSeverities = ['low', 'medium', 'high'] as const;
+export type ReviewSeverity = (typeof reviewSeverities)[number];
+
+export const reviewErrorCodes = [
+  'REVIEW_REQUEST_INVALID',
+  'PROVIDER_CONFIG_INVALID',
+  'PROVIDER_REQUEST_FAILED',
+  'PROVIDER_RESPONSE_INVALID',
+] as const;
+export type ReviewErrorCode = (typeof reviewErrorCodes)[number];
+
+export interface ReviewRequestFile {
+  readonly path: string;
+  readonly additions?: number;
+  readonly deletions?: number;
+}
+
+export interface ReviewRequest {
+  readonly repository: string;
+  readonly pullRequestNumber: number;
+  readonly headSha: string;
+  readonly title: string;
+  readonly body: string;
+  readonly diff: string;
+  readonly files?: readonly ReviewRequestFile[];
+}
+
+export interface ReviewFinding {
+  readonly path: string;
+  readonly line: number;
+  readonly severity: ReviewSeverity;
+  readonly title: string;
+  readonly body: string;
+}
+
+export interface ReviewUsage {
+  readonly promptTokens?: number;
+  readonly completionTokens?: number;
+  readonly totalTokens?: number;
+}
+
+export interface ReviewDiagnostics {
+  readonly provider?: string;
+  readonly model?: string;
+  readonly latencyMs?: number;
+  readonly usage?: ReviewUsage;
+  readonly warnings?: readonly string[];
+  readonly errorCode?: ReviewErrorCode;
+  readonly message?: string;
+}
+
+export interface ReviewResult {
+  readonly summary: string;
+  readonly findings: readonly ReviewFinding[];
+  readonly outcome: ReviewOutcome;
+  readonly diagnostics?: ReviewDiagnostics;
+}
+
+export interface ReviewPrompt {
+  readonly system: string;
+  readonly user: string;
+  readonly responseSchema: string;
+}
+
+export interface ReviewProviderInput {
+  readonly request: ReviewRequest;
+  readonly prompt: ReviewPrompt;
+}
+
+export interface ReviewProvider {
+  readonly name: string;
+  readonly model: string;
+  review(input: ReviewProviderInput): Promise<ReviewResult>;
+}
+
+export interface ReviewEngine {
+  review(request: unknown): Promise<ReviewResult>;
+}
+
+export const REVIEW_FAILURE_SUMMARY = 'OpenReview could not complete the review.';
+export const REVIEW_DEGRADED_SUMMARY = 'OpenReview completed with degraded provider output.';
+export const REVIEW_INVALID_REQUEST_SUMMARY = 'OpenReview could not review the pull request payload.';
