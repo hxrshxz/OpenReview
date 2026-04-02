@@ -50,7 +50,7 @@
   - Do: Define canonical `ReviewRequest` / `ReviewResult` types and validators, add the constrained bug/risk prompt, implement an OpenRouter-backed provider behind a narrow provider interface, and normalize malformed or missing-config responses into redacted diagnostics.
   - Verify: `npm test -- tests/review/review-engine.test.ts tests/review/openrouter-provider.test.ts`
   - Done when: Review engine tests are green and the provider path covers success, malformed-output, and missing-credential cases without leaking secrets.
-- [ ] **T03: Wire GitHub webhook auth, PR context gathering, and durable run orchestration** `est:1h`
+- [x] **T03: Wire GitHub webhook auth, PR context gathering, and durable run orchestration** `est:1h`
   - Why: The slice is only real if valid GitHub App webhook deliveries create deduped review runs that fetch installation-scoped PR context and build the canonical request shape.
   - Files: `src/github/app-client.ts`, `src/github/review-request.ts`, `src/github/webhook-handler.ts`, `src/jobs/review-runner.ts`, `src/storage/sqlite.ts`
   - Do: Add SQLite-backed delivery/run/publication tables, implement GitHub App + installation client factories, verify `X-Hub-Signature-256` against the raw body, filter supported PR actions, dedupe by delivery id, fetch PR metadata/files/raw diff, and persist run state keyed by repo/pr/headSha.
