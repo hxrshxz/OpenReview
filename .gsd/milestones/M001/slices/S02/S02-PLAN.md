@@ -48,7 +48,7 @@
   - Do: Define the first repo config schema, load it from the repository through the installation-scoped GitHub client, normalize path/trigger/limit controls into the canonical review request, and update prompt shaping so instructions/policy affect the model input deterministically.
   - Verify: `npm test -- tests/config/repo-config.test.ts tests/integration/s02-inline-review-flow.test.ts`
   - Done when: Effective repo policy is parsed, validated, and visible in the shaped review request used by the runtime/tests.
-- [ ] **T03: Publish inline findings with diff mapping and persisted diagnostics** `est:1h`
+- [x] **T03: Publish inline findings with diff mapping and persisted diagnostics** `est:1h`
   - Why: S02’s review-output claim depends on real inline comments, not only the summary/check surfaces already proven in S01.
   - Files: `src/github/app-client.ts`, `src/github/diff-mapper.ts`, `src/github/publisher.ts`, `src/storage/sqlite.ts`, `tests/github/inline-publisher.test.ts`
   - Do: Add the narrow GitHub client methods needed for inline comment publication, implement deterministic finding-to-diff mapping, publish inline comments for actionable findings, and persist mapping/publication diagnostics without breaking the stable summary/check lifecycle.
