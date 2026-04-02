@@ -42,7 +42,7 @@
   - Do: Add named tests for local request building, shared output rendering, and composed CLI behavior; add minimal scaffold files so failures are about missing CLI behavior rather than missing imports.
   - Verify: `npm test -- tests/cli/local-review-request.test.ts tests/cli/output-renderer.test.ts tests/integration/s03-cli-review.test.ts` (expected red assertions only)
   - Done when: The S03 test files execute cleanly and fail specifically on unimplemented CLI parity behavior.
-- [ ] **T02: Implement local diff collection and canonical request shaping** `est:1h`
+- [x] **T02: Implement local diff collection and canonical request shaping** `est:1h`
   - Why: S03 only proves parity if staged/worktree/branch modes become the same canonical request shape the GitHub path already uses.
   - Files: `src/cli/git-diff.ts`, `src/cli/local-review-request.ts`, `src/config/local-repo-config.ts`, `src/review/contracts.ts`
   - Do: Add local git diff/file collection, load local `.openreview.yml`, and shape staged/worktree/branch inputs into canonical `ReviewRequest` values with repo policy applied.
