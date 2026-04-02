@@ -10,7 +10,7 @@ Give solo developers and OSS maintainers a low-friction AI reviewer that can con
 
 ## Current State
 
-M001 is complete locally, and M002/S01 is now implemented. OpenReview can already reconcile stale inline publication across repeated PR updates while preserving stable summary/check behavior, with dedicated proof surfaces for lifecycle verification. The next M002 work is S02: deepen focused command behavior and repo-aware controls on top of the stabilized lifecycle foundations.
+M001 is complete locally, and M002/S01–S02 are now implemented. OpenReview can reconcile stale inline publication across repeated PR updates, and maintainers can trigger focused reruns whose effective scope is visible and inspectable through the shared runtime path. The remaining M002 work is S03: final repeated-flow diagnostics and trust proof across repeated success/partial/failure review behavior.
 
 ## Architecture / Key Patterns
 

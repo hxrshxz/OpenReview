@@ -49,7 +49,7 @@ This milestone is complete only when all are true:
 
 - [x] **S01: Review publication lifecycle and duplicate suppression** `risk:high` `depends:[]`
   > After this: repeated PR updates and reruns reconcile summary/check/inline outputs instead of duplicating them uncontrollably.
-- [ ] **S02: Focused commands and effective repo controls** `risk:medium` `depends:[S01]`
+- [x] **S02: Focused commands and effective repo controls** `risk:medium` `depends:[S01]`
   > After this: maintainers can issue focused commands and see repo-aware review scope change through the same runtime path.
 - [ ] **S03: Repeated-flow diagnostics and trust proof** `risk:medium` `depends:[S01,S02]`
   > After this: multi-update PR review flows remain inspectable, stable, and trustable across success, partial, and failure paths.

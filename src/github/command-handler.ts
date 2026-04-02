@@ -1,6 +1,7 @@
 export interface PullRequestCommand {
   readonly kind: 'rerun' | 'review';
   readonly path?: string;
+  readonly precedence?: 'command';
 }
 
 export class PullRequestCommandError extends Error {
@@ -27,6 +28,7 @@ export function parsePullRequestCommand(body: string): PullRequestCommand {
     return {
       kind: 'review',
       path,
+      precedence: 'command',
     };
   }
 
