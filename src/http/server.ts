@@ -91,6 +91,10 @@ export async function buildServerRuntime(options: BuildServerRuntimeOptions = {}
           ...(input.pathScope ? { pathScope: input.pathScope } : {}),
           phase: storedRun?.phase ?? 'unknown',
           status: storedRun?.status ?? 'unknown',
+          outcome: storedRun?.reviewResult?.outcome ?? 'unknown',
+          ...(storedRun?.reviewResult?.diagnostics?.errorCode
+            ? { errorCode: storedRun.reviewResult.diagnostics.errorCode }
+            : {}),
         });
         return result;
       } catch (error) {

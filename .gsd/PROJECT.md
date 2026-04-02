@@ -10,7 +10,7 @@ Give solo developers and OSS maintainers a low-friction AI reviewer that can con
 
 ## Current State
 
-M001 is complete locally, and M002/S01–S02 are now implemented. OpenReview can reconcile stale inline publication across repeated PR updates, and maintainers can trigger focused reruns whose effective scope is visible and inspectable through the shared runtime path. The remaining M002 work is S03: final repeated-flow diagnostics and trust proof across repeated success/partial/failure review behavior.
+M001 and M002 are complete locally. OpenReview now covers the core hosted GitHub loop, local CLI parity, repeated publication lifecycle reconciliation, focused command reruns with inspectable effective scope, and repeated-flow trust diagnostics across success/partial/failure behavior. The next milestone is M003: provider breadth and deployment hardening.
 
 ## Architecture / Key Patterns
 
