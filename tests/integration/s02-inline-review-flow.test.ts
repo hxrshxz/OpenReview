@@ -45,9 +45,16 @@ describe('S02 inline-review flow contracts', () => {
             deletions: 0,
           },
         ]),
-        getPullRequestDiff: vi.fn().mockResolvedValue(
-          '@@ -1,2 +1,4 @@\n- verify(signature)\n+ verifySignature(signature, rawBody)\n',
-        ),
+        getPullRequestDiff: vi.fn().mockResolvedValue([
+          'diff --git a/src/github/webhook-handler.ts b/src/github/webhook-handler.ts',
+          '--- a/src/github/webhook-handler.ts',
+          '+++ b/src/github/webhook-handler.ts',
+          '@@ -24,2 +24,4 @@',
+          ' const verified = verify(signature);',
+          '+const accepted = verifySignature(signature, rawBody);',
+          '+return accepted;',
+          ' }',
+        ].join('\n')),
         getRepositoryContent: vi.fn().mockResolvedValue([
           'instructions: Focus on auth and webhook edge cases.',
           'paths:',
@@ -71,7 +78,7 @@ describe('S02 inline-review flow contracts', () => {
         findings: [
           {
             path: 'src/github/webhook-handler.ts',
-            line: 27,
+            line: 25,
             severity: 'high',
             title: 'Signature validation can be bypassed',
             body: 'The raw body must be part of the signature verification input.',
@@ -126,7 +133,12 @@ describe('S02 inline-review flow contracts', () => {
       );
       expect(publisherClient.createIssueComment).toHaveBeenCalledTimes(1);
       expect(publisherClient.createCheckRun).toHaveBeenCalledTimes(1);
-      expect(publisherClient.createReviewComment).not.toHaveBeenCalled();
+      expect(publisherClient.createReviewComment).toHaveBeenCalledTimes(1);
+      expect(runtime.store.listReviewPublications()).toEqual([
+        expect.objectContaining({
+          inlineCommentIds: ['review_comment_1'],
+        }),
+      ]);
     } finally {
       await runtime.close();
     }
