@@ -48,13 +48,13 @@
   - Do: Make the server directly executable, add build/start scripts, add env-example documentation, and add one minimal supported self-host packaging path.
   - Verify: `npm test -- tests/integration/s04-self-host-runtime.test.ts && npm run typecheck`
   - Done when: The server can be started through the documented path and the runtime contract turns green.
-- [ ] **T03: Add the final integrated milestone verify flow** `est:1h`
+- [x] **T03: Add the final integrated milestone verify flow** `est:1h`
   - Why: M001 only closes when the assembled hosted + local system is proven in one operational script.
   - Files: `scripts/verify-m001.ts`, `package.json`, `scripts/inspect-runs.ts`
   - Do: Add the final milestone verify command that starts the real server, exercises `/healthz`, posts a signed webhook over HTTP, inspects persisted state, and runs the local CLI path.
   - Verify: `npm run verify:m001`
   - Done when: The milestone verify command proves both runtime entrypoints from the assembled system.
-- [ ] **T04: Document the self-host path and final manual proof** `est:45m`
+- [x] **T04: Document the self-host path and final manual proof** `est:45m`
   - Why: M001 needs a truthful manual operational proof path, not only automation.
   - Files: `docs/uat/s04-self-host-and-final-proof.md`, `.gsd/PROJECT.md`, `.gsd/STATE.md`
   - Do: Document the supported self-host flow and final integrated proof checklist, then update project state artifacts for milestone closure.

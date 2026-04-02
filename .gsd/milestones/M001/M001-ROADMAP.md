@@ -59,7 +59,7 @@ This milestone is complete only when all are true:
 - [x] **S03: Local CLI review parity** `risk:medium` `depends:[S01]`
   > After this: a developer can review staged/worktree/branch diffs locally with the same review request contract, provider config, and finding renderer used by the GitHub flow.
 
-- [ ] **S04: Self-host path and final integration proof** `risk:medium` `depends:[S02,S03]`
+- [x] **S04: Self-host path and final integration proof** `risk:medium` `depends:[S02,S03]`
   > After this: a documented self-host deployment can run the assembled GitHub App + backend + CLI system end to end with observable success/failure surfaces in a real environment.
 
 ## Boundary Map
