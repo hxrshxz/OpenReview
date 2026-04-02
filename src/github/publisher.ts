@@ -2,6 +2,7 @@ import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 
 import type { Env } from '../config/env.js';
+import { createInlineFindingPublisher } from './inline-publisher.js';
 import type { ReviewResult } from '../review/review-engine.js';
 import type { ReviewPublicationRecord, ReviewRunRecord, ReviewStateStore } from '../storage/sqlite.js';
 
@@ -26,6 +27,15 @@ export interface GitHubPublisherClient {
   listIssueComments(input: { repository: string; issueNumber: number }): Promise<Array<{ id: string; body: string }>>;
   createIssueComment(input: { repository: string; issueNumber: number; body: string }): Promise<{ id: string }>;
   updateIssueComment(input: { repository: string; commentId: string; body: string }): Promise<{ id: string }>;
+  createReviewComment?(input: {
+    repository: string;
+    pullRequestNumber: number;
+    headSha: string;
+    path: string;
+    line: number;
+    side: 'RIGHT';
+    body: string;
+  }): Promise<{ id: string }>;
 }
 
 export interface GitHubPublisherClientFactory {
@@ -107,9 +117,19 @@ export function createGitHubPublisher(options: CreateGitHubPublisherOptions): Gi
       });
       const currentPublication = options.store.findReviewPublication(reviewRunId);
       const publicationSource = currentPublication ?? priorPublication;
-      const publicationState = determinePublicationState(result);
-      const output = createCompletedOutput(result, publicationState.status);
-      const summaryBody = createSummaryComment(run, result, publicationState.status);
+      const inlinePublisherClient = client.createReviewComment ? { createReviewComment: client.createReviewComment.bind(client) } : null;
+      const inlinePublication = run.reviewRequest && inlinePublisherClient && result.findings.length > 0
+        ? await createInlineFindingPublisher({ client: inlinePublisherClient }).publish({
+            repository: run.repository,
+            pullRequestNumber: run.pullRequestNumber,
+            headSha: run.headSha,
+            reviewRequest: run.reviewRequest,
+            reviewResult: result,
+          })
+        : null;
+      const publicationState = determinePublicationState(result, inlinePublication?.status === 'partial');
+      const output = createCompletedOutput(result, publicationState.status, inlinePublication?.diagnostics?.message);
+      const summaryBody = createSummaryComment(run, result, publicationState.status, inlinePublication?.diagnostics?.message);
 
       const checkRunId = publicationSource?.checkRunId
         ? (await client.updateCheckRun({
@@ -139,6 +159,8 @@ export function createGitHubPublisher(options: CreateGitHubPublisherOptions): Gi
         reviewRunId,
         checkRunId,
         summaryCommentId,
+        ...(inlinePublication ? { inlineCommentIds: inlinePublication.inlineComments.map((comment) => comment.commentId) } : {}),
+        ...(inlinePublication?.diagnostics?.errorCode ? { inlineErrorCode: inlinePublication.diagnostics.errorCode } : {}),
       });
     },
   };
@@ -226,6 +248,30 @@ class OctokitPublisherClient implements GitHubPublisherClient {
 
     return { id: String(response.data.id) };
   }
+
+  async createReviewComment(input: {
+    repository: string;
+    pullRequestNumber: number;
+    headSha: string;
+    path: string;
+    line: number;
+    side: 'RIGHT';
+    body: string;
+  }): Promise<{ id: string }> {
+    const { owner, repo } = splitRepository(input.repository);
+    const response = await this.octokit.rest.pulls.createReviewComment({
+      owner,
+      repo,
+      pull_number: input.pullRequestNumber,
+      commit_id: input.headSha,
+      path: input.path,
+      line: input.line,
+      side: input.side,
+      body: input.body,
+    });
+
+    return { id: String(response.data.id) };
+  }
 }
 
 function requireRun(store: ReviewStateStore, reviewRunId: string): ReviewRunRecord {
@@ -274,6 +320,7 @@ function createInProgressOutput(run: ReviewRunRecord): { title: string; summary:
 function createCompletedOutput(
   result: ReviewResult,
   status: 'success' | 'partial' | 'failed',
+  inlineDiagnosticsMessage?: string,
 ): { title: string; summary: string; text: string } {
   return {
     title: status === 'failed'
@@ -282,7 +329,7 @@ function createCompletedOutput(
         ? 'OpenReview completed with degraded output'
         : 'OpenReview completed successfully',
     summary: result.summary,
-    text: renderFindingsAndDiagnostics(result),
+    text: renderFindingsAndDiagnostics(result, inlineDiagnosticsMessage),
   };
 }
 
@@ -290,6 +337,7 @@ function createSummaryComment(
   run: ReviewRunRecord,
   result: ReviewResult,
   status: 'success' | 'partial' | 'failed',
+  inlineDiagnosticsMessage?: string,
 ): string {
   const statusLabel = status === 'success' ? 'success' : status === 'partial' ? 'partial' : 'failure';
 
@@ -304,7 +352,7 @@ function createSummaryComment(
     '',
     renderFindingsSection(result),
     '',
-    renderDiagnosticsSection(result),
+    renderDiagnosticsSection(result, inlineDiagnosticsMessage),
   ].join('\n');
 }
 
@@ -319,47 +367,51 @@ function renderFindingsSection(result: ReviewResult): string {
   ].join('\n');
 }
 
-function renderDiagnosticsSection(result: ReviewResult): string {
+function renderDiagnosticsSection(result: ReviewResult, inlineDiagnosticsMessage?: string): string {
   const diagnostics = result.diagnostics;
 
-  if (!diagnostics) {
+  if (!diagnostics && !inlineDiagnosticsMessage) {
     return 'Diagnostics: none';
   }
 
   const lines = ['### Diagnostics'];
 
-  if (diagnostics.provider) {
+  if (diagnostics?.provider) {
     lines.push(`- provider: ${diagnostics.provider}`);
   }
 
-  if (diagnostics.model) {
+  if (diagnostics?.model) {
     lines.push(`- model: ${diagnostics.model}`);
   }
 
-  if (diagnostics.errorCode) {
+  if (diagnostics?.errorCode) {
     lines.push(`- errorCode: ${diagnostics.errorCode}`);
   }
 
-  if (diagnostics.message) {
+  if (diagnostics?.message) {
     lines.push(`- message: ${diagnostics.message}`);
   }
 
-  if (diagnostics.warnings && diagnostics.warnings.length > 0) {
+  if (diagnostics?.warnings && diagnostics.warnings.length > 0) {
     lines.push(`- warnings: ${diagnostics.warnings.join('; ')}`);
   }
 
-  if (typeof diagnostics.latencyMs === 'number') {
+  if (typeof diagnostics?.latencyMs === 'number') {
     lines.push(`- latencyMs: ${diagnostics.latencyMs}`);
+  }
+
+  if (inlineDiagnosticsMessage) {
+    lines.push(`- inlinePublication: ${inlineDiagnosticsMessage}`);
   }
 
   return lines.join('\n');
 }
 
-function renderFindingsAndDiagnostics(result: ReviewResult): string {
-  return [renderFindingsSection(result), '', renderDiagnosticsSection(result)].join('\n');
+function renderFindingsAndDiagnostics(result: ReviewResult, inlineDiagnosticsMessage?: string): string {
+  return [renderFindingsSection(result), '', renderDiagnosticsSection(result, inlineDiagnosticsMessage)].join('\n');
 }
 
-function determinePublicationState(result: ReviewResult): {
+function determinePublicationState(result: ReviewResult, hasInlineDegradation = false): {
   status: 'success' | 'partial' | 'failed';
   conclusion: 'success' | 'neutral' | 'failure';
 } {
@@ -370,7 +422,7 @@ function determinePublicationState(result: ReviewResult): {
     };
   }
 
-  if (result.diagnostics?.errorCode || (result.diagnostics?.warnings?.length ?? 0) > 0) {
+  if (hasInlineDegradation || result.diagnostics?.errorCode || (result.diagnostics?.warnings?.length ?? 0) > 0) {
     return {
       status: 'partial',
       conclusion: 'neutral',

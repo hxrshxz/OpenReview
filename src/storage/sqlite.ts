@@ -42,6 +42,8 @@ export interface ReviewPublicationRecord {
   readonly reviewRunId: string;
   readonly checkRunId?: string;
   readonly summaryCommentId?: string;
+  readonly inlineCommentIds?: readonly string[];
+  readonly inlineErrorCode?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -83,7 +85,13 @@ export interface ReviewStateStore {
   failReviewRun(reviewRunId: string, input: { errorCode: string; errorMessage: string }): void;
   findReviewRun(reviewRunId: string): ReviewRunRecord | null;
   findReviewRunByIdentity(input: { repository: string; pullRequestNumber: number; headSha: string }): ReviewRunRecord | null;
-  upsertReviewPublication(input: { reviewRunId: string; checkRunId?: string; summaryCommentId?: string }): ReviewPublicationRecord;
+  upsertReviewPublication(input: {
+    reviewRunId: string;
+    checkRunId?: string;
+    summaryCommentId?: string;
+    inlineCommentIds?: readonly string[];
+    inlineErrorCode?: string;
+  }): ReviewPublicationRecord;
   findReviewPublication(reviewRunId: string): ReviewPublicationRecord | null;
   findLatestPublicationForPullRequest(input: { repository: string; pullRequestNumber: number }): ReviewPublicationRecord | null;
   listWebhookDeliveries(): WebhookDeliveryRecord[];
@@ -139,6 +147,8 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
       review_run_id TEXT PRIMARY KEY,
       check_run_id TEXT,
       summary_comment_id TEXT,
+      inline_comment_ids_json TEXT,
+      inline_error_code TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       FOREIGN KEY (review_run_id) REFERENCES review_runs (id)
@@ -211,11 +221,29 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
   const selectAllRuns = db.prepare(`SELECT * FROM review_runs ORDER BY created_at ASC`);
 
   const upsertPublication = db.prepare(`
-    INSERT INTO review_publications (review_run_id, check_run_id, summary_comment_id, created_at, updated_at)
-    VALUES (@reviewRunId, @checkRunId, @summaryCommentId, @createdAt, @updatedAt)
+    INSERT INTO review_publications (
+      review_run_id,
+      check_run_id,
+      summary_comment_id,
+      inline_comment_ids_json,
+      inline_error_code,
+      created_at,
+      updated_at
+    )
+    VALUES (
+      @reviewRunId,
+      @checkRunId,
+      @summaryCommentId,
+      @inlineCommentIdsJson,
+      @inlineErrorCode,
+      @createdAt,
+      @updatedAt
+    )
     ON CONFLICT(review_run_id) DO UPDATE SET
       check_run_id = COALESCE(excluded.check_run_id, review_publications.check_run_id),
       summary_comment_id = COALESCE(excluded.summary_comment_id, review_publications.summary_comment_id),
+      inline_comment_ids_json = COALESCE(excluded.inline_comment_ids_json, review_publications.inline_comment_ids_json),
+      inline_error_code = COALESCE(excluded.inline_error_code, review_publications.inline_error_code),
       updated_at = excluded.updated_at
   `);
   const selectPublicationByRunId = db.prepare(`SELECT * FROM review_publications WHERE review_run_id = ?`);
@@ -325,6 +353,8 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
         reviewRunId: input.reviewRunId,
         checkRunId: input.checkRunId ?? null,
         summaryCommentId: input.summaryCommentId ?? null,
+        inlineCommentIdsJson: input.inlineCommentIds ? JSON.stringify(input.inlineCommentIds) : null,
+        inlineErrorCode: input.inlineErrorCode ?? null,
         createdAt: timestamp,
         updatedAt: timestamp,
       });
@@ -404,11 +434,14 @@ function mapReviewRun(row: unknown): ReviewRunRecord {
 
 function mapReviewPublication(row: unknown): ReviewPublicationRecord {
   const record = row as Record<string, unknown>;
+  const inlineCommentIdsJson = typeof record.inline_comment_ids_json === 'string' ? record.inline_comment_ids_json : null;
 
   return {
     reviewRunId: String(record.review_run_id),
     ...(typeof record.check_run_id === 'string' ? { checkRunId: record.check_run_id } : {}),
     ...(typeof record.summary_comment_id === 'string' ? { summaryCommentId: record.summary_comment_id } : {}),
+    ...(inlineCommentIdsJson ? { inlineCommentIds: JSON.parse(inlineCommentIdsJson) as string[] } : {}),
+    ...(typeof record.inline_error_code === 'string' ? { inlineErrorCode: record.inline_error_code } : {}),
     createdAt: String(record.created_at),
     updatedAt: String(record.updated_at),
   };
