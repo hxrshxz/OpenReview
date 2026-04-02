@@ -1,9 +1,23 @@
-import type { ReviewResult } from '../review/review-engine.js';
+import { mapFindingToDiff } from './diff-mapper.js';
+import type { ReviewRequest, ReviewResult } from '../review/review-engine.js';
+
+export interface GitHubInlinePublisherClient {
+  createReviewComment(input: {
+    repository: string;
+    pullRequestNumber: number;
+    headSha: string;
+    path: string;
+    line: number;
+    side: 'RIGHT';
+    body: string;
+  }): Promise<{ id: string }>;
+}
 
 export interface InlineFindingPublicationInput {
   readonly repository: string;
   readonly pullRequestNumber: number;
   readonly headSha: string;
+  readonly reviewRequest: ReviewRequest;
   readonly reviewResult: ReviewResult;
 }
 
@@ -19,10 +33,60 @@ export interface InlineFindingPublisher {
   }>;
 }
 
-export function createInlineFindingPublisher(): InlineFindingPublisher {
+export function createInlineFindingPublisher(options: {
+  client: GitHubInlinePublisherClient;
+}): InlineFindingPublisher {
   return {
-    async publish(_input) {
-      throw new Error('S02_INLINE_PUBLISHER_NOT_IMPLEMENTED');
+    async publish(input) {
+      const inlineComments: Array<{ commentId: string; path: string; line: number }> = [];
+      const unmappedFindings: Array<{ path: string; line: number; title: string }> = [];
+
+      for (const finding of input.reviewResult.findings) {
+        const mapped = mapFindingToDiff(input.reviewRequest, finding);
+
+        if (!mapped) {
+          unmappedFindings.push({
+            path: finding.path,
+            line: finding.line,
+            title: finding.title,
+          });
+          continue;
+        }
+
+        const comment = await options.client.createReviewComment({
+          repository: input.repository,
+          pullRequestNumber: input.pullRequestNumber,
+          headSha: input.headSha,
+          path: mapped.path,
+          line: mapped.line,
+          side: mapped.side,
+          body: `**${finding.severity.toUpperCase()}** ${finding.title}\n\n${finding.body}`,
+        });
+
+        inlineComments.push({
+          commentId: comment.id,
+          path: mapped.path,
+          line: mapped.line,
+        });
+      }
+
+      if (unmappedFindings.length > 0) {
+        return {
+          status: 'partial',
+          inlineComments,
+          unmappedFindings,
+          diagnostics: {
+            errorCode: 'INLINE_FINDING_UNMAPPED',
+            message: 'One or more findings could not be mapped to the current pull request diff.',
+          },
+        };
+      }
+
+      return {
+        status: 'published',
+        inlineComments,
+        unmappedFindings,
+      };
     },
   };
 }
