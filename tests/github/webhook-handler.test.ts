@@ -64,6 +64,7 @@ describe('github webhook handler slice contract', () => {
       repository: 'octo-org/openreview-fixtures',
       pullRequestNumber: 42,
       headSha: 'abc123def456',
+      triggerSource: 'automatic',
     });
     expect(store.listWebhookDeliveries()).toEqual([
       expect.objectContaining({
