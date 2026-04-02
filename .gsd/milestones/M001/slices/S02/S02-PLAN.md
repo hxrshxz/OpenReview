@@ -54,7 +54,7 @@
   - Do: Add the narrow GitHub client methods needed for inline comment publication, implement deterministic finding-to-diff mapping, publish inline comments for actionable findings, and persist mapping/publication diagnostics without breaking the stable summary/check lifecycle.
   - Verify: `npm test -- tests/github/inline-publisher.test.ts tests/integration/s02-inline-review-flow.test.ts`
   - Done when: Mappable findings become GitHub-visible inline comments, unmappable findings degrade explicitly, and summary/check reuse still works across reruns.
-- [ ] **T04: Handle PR commands, compose reruns, and prove the slice** `est:1h`
+- [x] **T04: Handle PR commands, compose reruns, and prove the slice** `est:1h`
   - Why: S02 is only integrated when a maintainer can issue a basic PR command and see the same repo-aware review pipeline rerun without publication spam.
   - Files: `src/github/command-handler.ts`, `src/jobs/review-runner.ts`, `src/http/server.ts`, `scripts/verify-s02.ts`, `docs/uat/s02-inline-findings-commands-controls.md`
   - Do: Parse a minimal PR command set, route commands into the shared run path with trigger metadata, extend the composed runtime/verify script to replay comment-command fixtures, and document the manual sandbox proof for inline comments plus command-triggered reruns.
