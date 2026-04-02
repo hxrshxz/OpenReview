@@ -139,6 +139,11 @@ describe('review runner orchestration contracts', () => {
           getPullRequestDiff: firstClient.getPullRequestDiff,
         })
         .mockReturnValueOnce({
+          getPullRequest: firstClient.getPullRequest,
+          listPullRequestFiles: firstClient.listPullRequestFiles,
+          getPullRequestDiff: firstClient.getPullRequestDiff,
+        })
+        .mockReturnValueOnce({
           getPullRequest: secondClient.getPullRequest,
           listPullRequestFiles: secondClient.listPullRequestFiles,
           getPullRequestDiff: secondClient.getPullRequestDiff,
