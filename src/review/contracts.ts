@@ -18,6 +18,22 @@ export interface ReviewRequestFile {
   readonly deletions?: number;
 }
 
+export interface ReviewRequestPolicy {
+  readonly instructions?: string;
+  readonly paths?: {
+    readonly include?: readonly string[];
+    readonly exclude?: readonly string[];
+  };
+  readonly triggers?: {
+    readonly automatic?: boolean;
+    readonly commands?: boolean;
+  };
+  readonly limits?: {
+    readonly maxFiles?: number;
+    readonly maxDiffLines?: number;
+  };
+}
+
 export interface ReviewRequest {
   readonly repository: string;
   readonly pullRequestNumber: number;
@@ -26,6 +42,7 @@ export interface ReviewRequest {
   readonly body: string;
   readonly diff: string;
   readonly files?: readonly ReviewRequestFile[];
+  readonly reviewPolicy?: ReviewRequestPolicy;
 }
 
 export interface ReviewFinding {

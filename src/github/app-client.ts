@@ -19,6 +19,7 @@ export interface GitHubInstallationClient {
   getPullRequest(input: { repository: string; pullRequestNumber: number }): Promise<PullRequestSummary>;
   listPullRequestFiles(input: { repository: string; pullRequestNumber: number }): Promise<PullRequestFileSummary[]>;
   getPullRequestDiff(input: { repository: string; pullRequestNumber: number }): Promise<string>;
+  getRepositoryContent?(input: { repository: string; path: string; ref?: string }): Promise<string | null>;
 }
 
 export interface GitHubInstallationClientFactory {
@@ -98,6 +99,22 @@ class OctokitInstallationClient implements GitHubInstallationClient {
     }
 
     return response.data;
+  }
+
+  async getRepositoryContent(input: { repository: string; path: string; ref?: string }): Promise<string | null> {
+    const { owner, repo } = splitRepository(input.repository);
+    const response = await this.octokit.rest.repos.getContent({
+      owner,
+      repo,
+      path: input.path,
+      ...(input.ref ? { ref: input.ref } : {}),
+    });
+
+    if (Array.isArray(response.data) || response.data.type !== 'file' || typeof response.data.content !== 'string') {
+      return null;
+    }
+
+    return Buffer.from(response.data.content, 'base64').toString('utf8');
   }
 }
 

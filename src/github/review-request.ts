@@ -1,14 +1,17 @@
 import type { GitHubInstallationClient } from './app-client.js';
+import { isRepoPathIncluded, type RepoReviewConfig, RepoConfigValidationError } from '../config/repo-config.js';
 import { parseReviewRequest, ReviewSchemaError } from '../review/schema.js';
 import type { ReviewRequest } from '../review/review-engine.js';
+import { loadRepoReviewConfig } from './repo-config.js';
 
 const MAX_CHANGED_FILES = 100;
 const MAX_DIFF_CHARACTERS = 150_000;
+const MAX_DIFF_LINES = 4_000;
 
 export class GitHubReviewRequestError extends Error {
-  readonly code: 'STALE_HEAD_SHA' | 'GITHUB_PR_CONTEXT_FAILED';
+  readonly code: 'STALE_HEAD_SHA' | 'GITHUB_PR_CONTEXT_FAILED' | 'REPO_CONFIG_INVALID';
 
-  constructor(code: 'STALE_HEAD_SHA' | 'GITHUB_PR_CONTEXT_FAILED', message: string) {
+  constructor(code: 'STALE_HEAD_SHA' | 'GITHUB_PR_CONTEXT_FAILED' | 'REPO_CONFIG_INVALID', message: string) {
     super(message);
     this.name = 'GitHubReviewRequestError';
     this.code = code;
@@ -24,7 +27,7 @@ export interface BuildGitHubReviewRequestInput {
 
 export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestInput): Promise<ReviewRequest> {
   try {
-    const [pullRequest, files, diff] = await Promise.all([
+    const [pullRequest, files, diff, repoConfig] = await Promise.all([
       input.client.getPullRequest({
         repository: input.repository,
         pullRequestNumber: input.pullRequestNumber,
@@ -37,6 +40,11 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
         repository: input.repository,
         pullRequestNumber: input.pullRequestNumber,
       }),
+      loadRepoReviewConfig({
+        client: input.client,
+        repository: input.repository,
+        ref: input.expectedHeadSha,
+      }),
     ]);
 
     if (pullRequest.headSha !== input.expectedHeadSha) {
@@ -46,22 +54,31 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
       );
     }
 
+    const filteredFiles = files.filter((file) => isRepoPathIncluded(file.path, repoConfig));
+    const maxFiles = repoConfig?.limits?.maxFiles ?? MAX_CHANGED_FILES;
+    const maxDiffLines = repoConfig?.limits?.maxDiffLines ?? MAX_DIFF_LINES;
+
     return parseReviewRequest({
       repository: input.repository,
       pullRequestNumber: input.pullRequestNumber,
       headSha: pullRequest.headSha,
       title: pullRequest.title,
       body: pullRequest.body,
-      diff: diff.slice(0, MAX_DIFF_CHARACTERS),
-      files: files.slice(0, MAX_CHANGED_FILES).map((file) => ({
+      diff: truncateDiff(diff.slice(0, MAX_DIFF_CHARACTERS), maxDiffLines),
+      files: filteredFiles.slice(0, maxFiles).map((file) => ({
         path: file.path,
         additions: file.additions,
         deletions: file.deletions,
       })),
+      ...(repoConfig ? { reviewPolicy: toReviewPolicy(repoConfig) } : {}),
     });
   } catch (error) {
     if (error instanceof GitHubReviewRequestError) {
       throw error;
+    }
+
+    if (error instanceof RepoConfigValidationError) {
+      throw new GitHubReviewRequestError('REPO_CONFIG_INVALID', error.message);
     }
 
     if (error instanceof ReviewSchemaError) {
@@ -70,4 +87,18 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
 
     throw new GitHubReviewRequestError('GITHUB_PR_CONTEXT_FAILED', 'Failed to build the GitHub review request');
   }
+}
+
+function truncateDiff(diff: string, maxLines: number): string {
+  const lines = diff.split('\n');
+  return lines.slice(0, maxLines).join('\n');
+}
+
+function toReviewPolicy(config: RepoReviewConfig) {
+  return {
+    ...(config.instructions ? { instructions: config.instructions } : {}),
+    ...(config.paths ? { paths: config.paths } : {}),
+    ...(config.triggers ? { triggers: config.triggers } : {}),
+    ...(config.limits ? { limits: config.limits } : {}),
+  };
 }

@@ -30,9 +30,9 @@ export interface CreateReviewRunnerOptions {
 }
 
 export class ReviewRunnerError extends Error {
-  readonly code: 'STALE_HEAD_SHA' | 'GITHUB_PR_CONTEXT_FAILED';
+  readonly code: 'STALE_HEAD_SHA' | 'GITHUB_PR_CONTEXT_FAILED' | 'REPO_CONFIG_INVALID';
 
-  constructor(code: 'STALE_HEAD_SHA' | 'GITHUB_PR_CONTEXT_FAILED', message: string) {
+  constructor(code: 'STALE_HEAD_SHA' | 'GITHUB_PR_CONTEXT_FAILED' | 'REPO_CONFIG_INVALID', message: string) {
     super(message);
     this.name = 'ReviewRunnerError';
     this.code = code;

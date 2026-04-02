@@ -42,7 +42,7 @@
   - Do: Add named S02 tests for repo config parsing/effective policy shaping, inline finding publication behavior, command parsing/rerun behavior, and composed runtime expectations; add the smallest scaffolding files needed so tests fail on missing slice behavior rather than missing imports or setup errors.
   - Verify: `npm test -- tests/config/repo-config.test.ts tests/github/inline-publisher.test.ts tests/github/command-handler.test.ts tests/integration/s02-inline-review-flow.test.ts` (expected red assertions for unimplemented S02 behavior)
   - Done when: The S02 test files execute cleanly and failures describe missing repo-controls/inline-command behavior instead of bootstrap problems.
-- [ ] **T02: Implement repo config loading and policy-aware review shaping** `est:1h`
+- [x] **T02: Implement repo config loading and policy-aware review shaping** `est:1h`
   - Why: Repo instructions and controls must shape the request before provider execution or S02 cannot truthfully claim repo-aware review behavior.
   - Files: `src/config/repo-config.ts`, `src/github/repo-config.ts`, `src/review/contracts.ts`, `src/review/prompt.ts`, `src/github/review-request.ts`
   - Do: Define the first repo config schema, load it from the repository through the installation-scoped GitHub client, normalize path/trigger/limit controls into the canonical review request, and update prompt shaping so instructions/policy affect the model input deterministically.
