@@ -56,7 +56,7 @@ This milestone is complete only when all are true:
 - [x] **S02: Inline findings, commands, and repo controls** `risk:medium` `depends:[S01]`
   > After this: the PR flow can emit diff-mapped inline bug/risk comments, respect repo instructions/path controls, and respond to basic manual PR commands.
 
-- [ ] **S03: Local CLI review parity** `risk:medium` `depends:[S01]`
+- [x] **S03: Local CLI review parity** `risk:medium` `depends:[S01]`
   > After this: a developer can review staged/worktree/branch diffs locally with the same review request contract, provider config, and finding renderer used by the GitHub flow.
 
 - [ ] **S04: Self-host path and final integration proof** `risk:medium` `depends:[S02,S03]`

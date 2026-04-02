@@ -10,7 +10,7 @@ Give solo developers and OSS maintainers a low-friction AI reviewer that can con
 
 ## Current State
 
-S01 and S02 of M001 are now implemented locally. The repo contains a working Fastify/TypeScript backend with raw-body-safe webhook intake, canonical review contracts, an OpenRouter-backed review engine, SQLite-backed delivery/run/publication persistence, stable GitHub summary/check publication, diff-mapped inline finding publication, repo-aware review shaping from `.openreview.yml`, PR command-triggered reruns, structured run logs, fixture-replay verification for S01/S02, and documented sandbox UAT paths for both slices. The remaining M001 work is S03–S04: local CLI parity and self-host/final integration proof.
+S01, S02, and S03 of M001 are now implemented locally. The repo contains a working Fastify/TypeScript backend with raw-body-safe webhook intake, canonical review contracts, an OpenRouter-backed review engine, SQLite-backed delivery/run/publication persistence, stable GitHub summary/check publication, diff-mapped inline finding publication, repo-aware review shaping from `.openreview.yml`, PR command-triggered reruns, structured run logs, automated fixture replay for S01/S02, a working local CLI path for staged/worktree/branch review modes, and documented UAT paths for S01–S03. The remaining M001 work is S04: self-host path and final integration proof.
 
 ## Architecture / Key Patterns
 
