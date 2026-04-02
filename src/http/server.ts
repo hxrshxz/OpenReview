@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { fileURLToPath } from 'node:url';
 
 import { loadEnv, type Env } from '../config/env.js';
 import { createGitHubInstallationClientFactory, type GitHubInstallationClientFactory } from '../github/app-client.js';
@@ -145,4 +146,20 @@ export async function startServer(options: BuildServerRuntimeOptions = {}): Prom
     host: '0.0.0.0',
   });
   return runtime;
+}
+
+async function main(): Promise<void> {
+  const runtime = await startServer();
+  runtime.logger.info('server.started', {
+    port: runtime.env.PORT,
+    environment: runtime.env.NODE_ENV,
+  });
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  void main().catch((error) => {
+    const message = error instanceof Error ? error.message : 'Server failed to start';
+    process.stderr.write(`${message}\n`);
+    process.exitCode = 1;
+  });
 }

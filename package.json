@@ -8,6 +8,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/http/server.ts",
+    "start": "node dist/src/http/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -16,7 +18,8 @@
     "review:local": "tsx src/cli/main.ts",
     "verify:s01": "tsx scripts/verify-s01.ts",
     "verify:s02": "tsx scripts/verify-s02.ts",
-    "verify:s03": "tsx scripts/verify-s03.ts"
+    "verify:s03": "tsx scripts/verify-s03.ts",
+    "verify:m001": "tsx scripts/verify-m001.ts"
   },
   "dependencies": {
     "@octokit/auth-app": "^8.2.0",
