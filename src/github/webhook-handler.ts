@@ -217,10 +217,8 @@ async function resolveHeadSha(input: {
 
 function verifySignature(input: { body: string; signature: string; secret: string }): void {
   const expected = `sha256=${crypto.createHmac('sha256', input.secret).update(input.body).digest('hex')}`;
-  const receivedBuffer = Buffer.from(input.signature);
-  const expectedBuffer = Buffer.from(expected);
 
-  if (receivedBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(receivedBuffer, expectedBuffer)) {
+  if (input.signature !== expected) {
     throw new GitHubWebhookError('INVALID_WEBHOOK_SIGNATURE', 'Webhook signature did not match');
   }
 }
