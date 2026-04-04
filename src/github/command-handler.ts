@@ -16,6 +16,9 @@ export type PullRequestCommand =
       readonly path?: string;
       readonly line?: number;
       readonly precedence: 'command';
+    }
+  | {
+      readonly kind: 'index';
     };
 
 export type PullRequestCommentIntentName = 'explain' | 'summarize' | 'security' | 'rerun' | 'suppress';
@@ -40,6 +43,12 @@ export function parsePullRequestCommand(body: string): PullRequestCommand {
   if (/^\/openreview\s+rerun$/i.test(trimmed)) {
     return {
       kind: 'rerun',
+    };
+  }
+
+  if (/^\/openreview\s+index$/i.test(trimmed)) {
+    return {
+      kind: 'index',
     };
   }
 

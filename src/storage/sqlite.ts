@@ -5,6 +5,7 @@ import type { ReviewRequest, ReviewResult } from '../review/review-engine.js';
 
 export type ReviewRunPhase = 'collecting_context' | 'queued' | 'reviewed' | 'failed';
 export type ReviewRunStatus = 'in_progress' | 'queued' | 'completed' | 'failed';
+export type RepoIndexStatus = 'building' | 'ready' | 'failed';
 const MAX_REVIEW_FEEDBACK_PER_PULL_REQUEST = 5;
 
 export interface WebhookDeliveryRecord {
@@ -59,6 +60,17 @@ export interface ReviewFeedbackRecord {
   readonly findingLine?: number;
   readonly findingFingerprint?: string;
   readonly createdAt: string;
+}
+
+export interface RepoIndexRecord {
+  readonly repository: string;
+  readonly headSha: string;
+  readonly treeJson: string;
+  readonly nodeCount: number;
+  readonly status: RepoIndexStatus;
+  readonly errorMessage?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
 }
 
 export interface CreateReviewStateStoreOptions {
@@ -134,6 +146,16 @@ export interface ReviewStateStore {
   listWebhookDeliveries(): WebhookDeliveryRecord[];
   listReviewRuns(): ReviewRunRecord[];
   listReviewPublications(): ReviewPublicationRecord[];
+  upsertRepoIndex(input: {
+    repository: string;
+    headSha: string;
+    treeJson: string;
+    nodeCount: number;
+    status: RepoIndexStatus;
+    errorMessage?: string;
+  }): RepoIndexRecord;
+  findRepoIndex(repository: string): RepoIndexRecord | null;
+  updateRepoIndexStatus(repository: string, status: RepoIndexStatus, errorMessage?: string): void;
   close(): void;
 }
 
@@ -206,6 +228,17 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
 
     CREATE INDEX IF NOT EXISTS review_feedback_repo_pr_idx
       ON review_feedback (repository, pull_request_number, created_at DESC, feedback_id DESC);
+
+    CREATE TABLE IF NOT EXISTS repo_index (
+      repository TEXT PRIMARY KEY,
+      head_sha TEXT NOT NULL,
+      tree_json TEXT NOT NULL,
+      node_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'building',
+      error_message TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   ensureWebhookDeliveriesHeadShaNullable(db);
@@ -419,6 +452,29 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
     };
   });
 
+  const upsertRepoIndex = db.prepare(`
+    INSERT INTO repo_index (
+      repository, head_sha, tree_json, node_count, status, error_message, created_at, updated_at
+    ) VALUES (
+      @repository, @headSha, @treeJson, @nodeCount, @status, @errorMessage, @createdAt, @updatedAt
+    )
+    ON CONFLICT(repository) DO UPDATE SET
+      head_sha = excluded.head_sha,
+      tree_json = excluded.tree_json,
+      node_count = excluded.node_count,
+      status = excluded.status,
+      error_message = excluded.error_message,
+      updated_at = excluded.updated_at
+  `);
+  const selectRepoIndex = db.prepare(`SELECT * FROM repo_index WHERE repository = ?`);
+  const updateRepoIndexStatusStmt = db.prepare(`
+    UPDATE repo_index
+    SET status = @status,
+        error_message = @errorMessage,
+        updated_at = @updatedAt
+    WHERE repository = @repository
+  `);
+
   return {
     createWebhookDelivery(input) {
       const receivedAt = now().toISOString();
@@ -599,6 +655,35 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
       return selectAllPublications.all().map(mapReviewPublication);
     },
 
+    upsertRepoIndex(input) {
+      const timestamp = now().toISOString();
+      upsertRepoIndex.run({
+        repository: input.repository,
+        headSha: input.headSha,
+        treeJson: input.treeJson,
+        nodeCount: input.nodeCount,
+        status: input.status,
+        errorMessage: input.errorMessage ?? null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+      return mapRepoIndex(selectRepoIndex.get(input.repository));
+    },
+
+    findRepoIndex(repository) {
+      const row = selectRepoIndex.get(repository);
+      return row ? mapRepoIndex(row) : null;
+    },
+
+    updateRepoIndexStatus(repository, status, errorMessage) {
+      updateRepoIndexStatusStmt.run({
+        repository,
+        status,
+        errorMessage: errorMessage ?? null,
+        updatedAt: now().toISOString(),
+      });
+    },
+
     close() {
       db.close();
     },
@@ -675,6 +760,21 @@ function mapReviewFeedback(row: unknown): ReviewFeedbackRecord {
     ...(typeof record.finding_line === 'number' ? { findingLine: record.finding_line } : {}),
     ...(typeof record.finding_fingerprint === 'string' ? { findingFingerprint: record.finding_fingerprint } : {}),
     createdAt: String(record.created_at),
+  };
+}
+
+function mapRepoIndex(row: unknown): RepoIndexRecord {
+  const record = row as Record<string, unknown>;
+
+  return {
+    repository: String(record.repository),
+    headSha: String(record.head_sha),
+    treeJson: String(record.tree_json),
+    nodeCount: Number(record.node_count),
+    status: record.status as RepoIndexStatus,
+    ...(typeof record.error_message === 'string' ? { errorMessage: record.error_message } : {}),
+    createdAt: String(record.created_at),
+    updatedAt: String(record.updated_at),
   };
 }
 

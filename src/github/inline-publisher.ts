@@ -99,6 +99,11 @@ export function createInlineFindingPublisher(options: {
 function renderInlineFindingBody(finding: ReviewResult['findings'][number]): string {
   const lines = [`**${finding.severity.toUpperCase()}** ${finding.title}`, '', finding.body];
 
+  if (finding.owaspCategory || finding.cweId) {
+    const cweTag = finding.cweId ? ` (${finding.cweId})` : '';
+    lines.push('', `🔒 **Security:** ${finding.owaspCategory ?? ''}${cweTag}`.trim());
+  }
+
   if (finding.confidence === 'high' && finding.suggestion) {
     lines.push('', '```suggestion', finding.suggestion, '```');
   }
