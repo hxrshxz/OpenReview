@@ -102,7 +102,12 @@ export function isRepoPathIncluded(path: string, config: RepoReviewConfig | unde
 }
 
 function matchesPattern(path: string, pattern: string): boolean {
+  const doubleStarToken = '__DOUBLE_STAR__';
   const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  const regex = new RegExp(`^${escaped.replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*')}$`);
+  const normalized = escaped
+    .replace(/\*\*/g, doubleStarToken)
+    .replace(/\*/g, '[^/]*')
+    .replace(doubleStarToken, '.*');
+  const regex = new RegExp(`^${normalized}$`);
   return regex.test(path);
 }

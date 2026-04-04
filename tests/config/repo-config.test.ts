@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { RepoConfigValidationError, parseRepoReviewConfig } from '../../src/config/repo-config.js';
+import {
+  isRepoPathIncluded,
+  RepoConfigValidationError,
+  parseRepoReviewConfig,
+} from '../../src/config/repo-config.js';
 
 describe('repo review config contracts', () => {
   it('parses instructions, path controls, trigger controls, and practical limits into a normalized repo policy', () => {
@@ -54,5 +58,21 @@ describe('repo review config contracts', () => {
         ]),
       }),
     );
+  });
+
+  it('keeps plain-English instructions intact while applying nested include and exclude path rules', () => {
+    const config = parseRepoReviewConfig({
+      instructions: 'Explain the impact in plain English and focus on webhook edge cases.',
+      paths: {
+        include: ['src/github/**'],
+        exclude: ['src/github/**/*.md'],
+      },
+    });
+
+    expect(config.instructions).toBe('Explain the impact in plain English and focus on webhook edge cases.');
+    expect(isRepoPathIncluded('src/github/webhook-handler.ts', config)).toBe(true);
+    expect(isRepoPathIncluded('src/github/nested/command-handler.ts', config)).toBe(true);
+    expect(isRepoPathIncluded('src/github/nested/notes.md', config)).toBe(false);
+    expect(isRepoPathIncluded('src/review/review-engine.ts', config)).toBe(false);
   });
 });

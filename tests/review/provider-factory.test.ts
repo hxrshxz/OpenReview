@@ -1,9 +1,36 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { loadEnv } from '../../src/config/env.js';
 import { createReviewProviderFromEnv } from '../../src/review/provider-factory.js';
 import { buildReviewPrompt } from '../../src/review/prompt.js';
 import type { ReviewRequest } from '../../src/review/review-engine.js';
 import { makeTestEnv } from '../support/env.js';
+
+function makeProviderSelectionEnv(overrides: Record<string, string>): ReturnType<typeof loadEnv> {
+  return loadEnv({
+    NODE_ENV: 'test',
+    LOG_LEVEL: 'silent',
+    PORT: '3000',
+    DATABASE_PATH: ':memory:',
+    GITHUB_APP_ID: '12345',
+    GITHUB_APP_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----',
+    GITHUB_WEBHOOK_SECRET: 'webhook-secret',
+    GITHUB_API_BASE_URL: 'https://api.github.com',
+    OPENREVIEW_PROVIDER: 'openrouter',
+    OPENROUTER_BASE_URL: 'https://openrouter.ai/api/v1/chat/completions',
+    OPENROUTER_API_KEY: 'or-test-secret',
+    OPENROUTER_MODEL: 'openrouter/test-model',
+    OPENAI_COMPAT_BASE_URL: 'https://api.openai.com/v1',
+    OPENAI_COMPAT_API_KEY: 'sk-test-secret',
+    OPENAI_COMPAT_MODEL: 'gpt-4.1-mini',
+    OPENAI_COMPAT_PROVIDER_NAME: 'openai-compatible',
+    ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+    ANTHROPIC_API_KEY: 'anthropic-test-secret',
+    ANTHROPIC_MODEL: 'claude-3-5-sonnet-latest',
+    ANTHROPIC_VERSION: '2023-06-01',
+    ...overrides,
+  });
+}
 
 const reviewRequest: ReviewRequest = {
   repository: 'octo-org/openreview-fixtures',
@@ -198,5 +225,58 @@ describe('provider factory contracts', () => {
       'anthropic-version': env.ANTHROPIC_VERSION,
       'content-type': 'application/json',
     });
+  });
+
+  it.each([
+    {
+      provider: 'ollama',
+      overrides: {
+        OPENREVIEW_PROVIDER: 'ollama' as const,
+        OLLAMA_MODEL: 'llama3.1:8b',
+        OLLAMA_BASE_URL: 'http://127.0.0.1:11434/v1',
+      },
+      expectedName: 'ollama',
+      expectedModel: 'llama3.1:8b',
+    },
+    {
+      provider: 'lm-studio',
+      overrides: {
+        OPENREVIEW_PROVIDER: 'lm-studio' as const,
+        LM_STUDIO_MODEL: 'local-model',
+        LM_STUDIO_BASE_URL: 'http://127.0.0.1:1234/v1',
+      },
+      expectedName: 'lm-studio',
+      expectedModel: 'local-model',
+    },
+    {
+      provider: 'llamacpp',
+      overrides: {
+        OPENREVIEW_PROVIDER: 'llamacpp' as const,
+        LLAMACPP_MODEL: 'qwen2.5-coder',
+        LLAMACPP_BASE_URL: 'http://127.0.0.1:8080/v1',
+      },
+      expectedName: 'llamacpp',
+      expectedModel: 'qwen2.5-coder',
+    },
+  ])('selects the $provider local runtime through the compatible adapter surface', ({ overrides, expectedName, expectedModel }) => {
+    const env = makeProviderSelectionEnv(overrides);
+
+    const provider = createReviewProviderFromEnv({ env });
+
+    expect(provider.name).toBe(expectedName);
+    expect(provider.model).toBe(expectedModel);
+  });
+
+  it('selects the copilot provider directly with its configured model', () => {
+    const env = makeProviderSelectionEnv({
+      OPENREVIEW_PROVIDER: 'copilot',
+      GITHUB_TOKEN: 'ghu_test_token',
+      COPILOT_MODEL: 'gpt-4o-mini',
+    });
+
+    const provider = createReviewProviderFromEnv({ env });
+
+    expect(provider.name).toBe('copilot');
+    expect(provider.model).toBe('gpt-4o-mini');
   });
 });
