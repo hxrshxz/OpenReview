@@ -174,6 +174,17 @@ describe('github publisher contracts', () => {
     expect(client.createIssueComment).toHaveBeenCalledTimes(1);
     expect(client.updateCheckRun).toHaveBeenCalledTimes(3);
     expect(client.updateIssueComment).toHaveBeenCalledTimes(1);
+    expect(client.updateIssueComment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repository: 'octo-org/openreview-fixtures',
+        commentId: 'comment_1',
+        body: expect.stringContaining('## OpenReview — success'),
+      }),
+    );
+    expect(client.updateIssueComment.mock.calls[0]?.[0].body).toContain('Run: `run_opened_002`');
+    expect(client.updateIssueComment.mock.calls[0]?.[0].body).toContain('Head SHA: `def789ghi000`');
+    expect(client.updateIssueComment.mock.calls[0]?.[0].body).toContain('Found one medium issue.');
+    expect(client.updateIssueComment.mock.calls[0]?.[0].body).not.toContain('No actionable issues found.');
     expect(secondPublication).toEqual(
       expect.objectContaining({
         reviewRunId: 'run_opened_002',
@@ -181,6 +192,61 @@ describe('github publisher contracts', () => {
         summaryCommentId: 'comment_1',
       }),
     );
+  });
+
+  it('updates an existing sticky summary marker comment when no publication record exists yet', async () => {
+    store = createReviewStateStore({ databasePath: ':memory:' });
+    const client = {
+      ...createPublisherClient(),
+      listIssueComments: vi.fn().mockResolvedValue([
+        {
+          id: 'comment_existing',
+          body: '<!-- openreview:summary -->\n## OpenReview — success\n\nOld summary',
+        },
+      ]),
+      updateIssueComment: vi.fn().mockResolvedValue({ id: 'comment_existing' }),
+    };
+    const publisher = createGitHubPublisher({
+      store,
+      clientFactory: {
+        createInstallationClient: vi.fn().mockReturnValue(client),
+      },
+    });
+
+    const run = seedRun(store, {
+      deliveryId: 'delivery-opened-004',
+      headSha: 'abc123def456',
+      runId: 'run_opened_004',
+    });
+    store.updateReviewRunResult(run.id, {
+      phase: 'reviewed',
+      status: 'completed',
+      reviewResult: {
+        outcome: 'success',
+        summary: 'Found one high-risk issue in the webhook path.',
+        findings: [
+          {
+            path: 'src/github/webhook-handler.ts',
+            line: 27,
+            severity: 'high',
+            title: 'Signature validation can be bypassed',
+            body: 'The raw body must be part of the signature verification input.',
+          },
+        ],
+      },
+    });
+
+    const publication = await publisher.publishReviewRun(run.id);
+
+    expect(client.createIssueComment).not.toHaveBeenCalled();
+    expect(client.updateIssueComment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        repository: 'octo-org/openreview-fixtures',
+        commentId: 'comment_existing',
+        body: expect.stringContaining('Run: `run_opened_004`'),
+      }),
+    );
+    expect(publication.summaryCommentId).toBe('comment_existing');
   });
 
   it('publishes degraded output as partial/neutral with redacted diagnostics', async () => {

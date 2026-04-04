@@ -106,6 +106,108 @@ describe('M003 S03 self-host operational contracts', () => {
       }),
     );
   });
+
+  it.each([
+    {
+      provider: 'ollama',
+      envSource: {
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        PORT: '3000',
+        DATABASE_PATH: ':memory:',
+        GITHUB_APP_ID: '12345',
+        GITHUB_APP_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----',
+        GITHUB_WEBHOOK_SECRET: 'webhook-secret',
+        OPENREVIEW_PROVIDER: 'ollama',
+        OLLAMA_MODEL: 'llama3.1:8b',
+        OLLAMA_BASE_URL: 'http://127.0.0.1:11434/v1',
+      },
+      expected: {
+        selected: 'ollama',
+        mode: 'compatible',
+        model: 'llama3.1:8b',
+        apiKeyConfigured: false,
+        baseUrl: 'http://127.0.0.1:11434/v1',
+      },
+    },
+    {
+      provider: 'lm-studio',
+      envSource: {
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        PORT: '3000',
+        DATABASE_PATH: ':memory:',
+        GITHUB_APP_ID: '12345',
+        GITHUB_APP_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----',
+        GITHUB_WEBHOOK_SECRET: 'webhook-secret',
+        OPENREVIEW_PROVIDER: 'lm-studio',
+        LM_STUDIO_MODEL: 'local-model',
+        LM_STUDIO_BASE_URL: 'http://127.0.0.1:1234/v1',
+      },
+      expected: {
+        selected: 'lm-studio',
+        mode: 'compatible',
+        model: 'local-model',
+        apiKeyConfigured: false,
+        baseUrl: 'http://127.0.0.1:1234/v1',
+      },
+    },
+    {
+      provider: 'llamacpp',
+      envSource: {
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        PORT: '3000',
+        DATABASE_PATH: ':memory:',
+        GITHUB_APP_ID: '12345',
+        GITHUB_APP_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----',
+        GITHUB_WEBHOOK_SECRET: 'webhook-secret',
+        OPENREVIEW_PROVIDER: 'llamacpp',
+        LLAMACPP_MODEL: 'qwen2.5-coder',
+        LLAMACPP_BASE_URL: 'http://127.0.0.1:8080/v1',
+      },
+      expected: {
+        selected: 'llamacpp',
+        mode: 'compatible',
+        model: 'qwen2.5-coder',
+        apiKeyConfigured: false,
+        baseUrl: 'http://127.0.0.1:8080/v1',
+      },
+    },
+    {
+      provider: 'copilot',
+      envSource: {
+        NODE_ENV: 'test',
+        LOG_LEVEL: 'silent',
+        PORT: '3000',
+        DATABASE_PATH: ':memory:',
+        GITHUB_APP_ID: '12345',
+        GITHUB_APP_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----',
+        GITHUB_WEBHOOK_SECRET: 'webhook-secret',
+        OPENREVIEW_PROVIDER: 'copilot',
+        GITHUB_TOKEN: 'ghu_test_token',
+        COPILOT_MODEL: 'gpt-4o-mini',
+      },
+      expected: {
+        selected: 'copilot',
+        mode: 'compatible',
+        model: 'gpt-4o-mini',
+        apiKeyConfigured: true,
+        baseUrl: 'https://api.githubcopilot.com',
+      },
+    },
+  ])('summarizes runtime inspection metadata for $provider deployments', async ({ envSource, expected }) => {
+    const { loadEnv } = await import('../../src/config/env.js');
+    const { summarizeRuntimeConfig } = await import('../../src/http/runtime-inspection.js');
+
+    const env = loadEnv(envSource);
+
+    expect(summarizeRuntimeConfig(env)).toEqual(
+      expect.objectContaining({
+        provider: expect.objectContaining(expected),
+      }),
+    );
+  });
 });
 
 async function waitForJson(url: string): Promise<{ status: number; body: unknown }> {
