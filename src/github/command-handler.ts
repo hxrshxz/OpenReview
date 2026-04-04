@@ -1,8 +1,22 @@
-export interface PullRequestCommand {
-  readonly kind: 'rerun' | 'review';
-  readonly path?: string;
-  readonly precedence?: 'command';
-}
+export type ReviewFeedbackType = 'false_positive' | 'accepted_risk' | 'ignore' | 'helpful' | 'not_helpful';
+
+export type PullRequestCommand =
+  | {
+      readonly kind: 'rerun';
+    }
+  | {
+      readonly kind: 'review';
+      readonly path: string;
+      readonly precedence: 'command';
+    }
+  | {
+      readonly kind: 'feedback';
+      readonly feedbackType: ReviewFeedbackType;
+      readonly reason: string;
+      readonly path?: string;
+      readonly line?: number;
+      readonly precedence: 'command';
+    };
 
 export type PullRequestCommentIntentName = 'explain' | 'summarize' | 'security' | 'rerun' | 'suppress';
 
@@ -35,6 +49,49 @@ export function parsePullRequestCommand(body: string): PullRequestCommand {
     return {
       kind: 'review',
       path,
+      precedence: 'command',
+    };
+  }
+
+  const findingFeedbackMatch = /^\/openreview\s+feedback\s+(false-positive|accepted-risk|ignore)\s+path\s+(.+?)\s+line\s+(\d+)\s+reason\s+(.+)$/i.exec(trimmed);
+  if (findingFeedbackMatch) {
+    const rawType = findingFeedbackMatch[1];
+    const findingPath = findingFeedbackMatch[2];
+    const rawLine = findingFeedbackMatch[3];
+    const reason = findingFeedbackMatch[4];
+
+    if (!rawType || !findingPath || !rawLine || !reason) {
+      throw new PullRequestCommandError();
+    }
+
+    const line = Number(rawLine);
+    if (!Number.isInteger(line) || line <= 0) {
+      throw new PullRequestCommandError();
+    }
+
+    return {
+      kind: 'feedback',
+      feedbackType: normalizeFeedbackType(rawType),
+      path: findingPath.trim(),
+      line,
+      reason: reason.trim(),
+      precedence: 'command',
+    };
+  }
+
+  const reviewFeedbackMatch = /^\/openreview\s+feedback\s+(helpful|not-helpful)\s+reason\s+(.+)$/i.exec(trimmed);
+  if (reviewFeedbackMatch) {
+    const rawType = reviewFeedbackMatch[1];
+    const reason = reviewFeedbackMatch[2];
+
+    if (!rawType || !reason) {
+      throw new PullRequestCommandError();
+    }
+
+    return {
+      kind: 'feedback',
+      feedbackType: normalizeFeedbackType(rawType),
+      reason: reason.trim(),
       precedence: 'command',
     };
   }
@@ -144,4 +201,21 @@ function matchesRequestedIntent(body: string, keywords: readonly string[]): bool
   }
 
   return false;
+}
+
+function normalizeFeedbackType(value: string): ReviewFeedbackType {
+  switch (value.toLowerCase()) {
+    case 'false-positive':
+      return 'false_positive';
+    case 'accepted-risk':
+      return 'accepted_risk';
+    case 'ignore':
+      return 'ignore';
+    case 'helpful':
+      return 'helpful';
+    case 'not-helpful':
+      return 'not_helpful';
+    default:
+      throw new PullRequestCommandError();
+  }
 }

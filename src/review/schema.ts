@@ -27,6 +27,19 @@ const reviewRequestPolicySchema = z.object({
   }).optional(),
 });
 
+const reviewFeedbackContextEntrySchema = z.object({
+  category: z.enum(['false_positive', 'accepted_risk', 'ignore', 'helpful', 'not_helpful']),
+  reason: z.string().min(1),
+  findingPath: z.string().min(1).optional(),
+  findingLine: z.number().int().positive().optional(),
+  findingFingerprint: z.string().min(1).optional(),
+});
+
+const reviewFeedbackContextSchema = z.object({
+  summary: z.string().min(1),
+  entries: z.array(reviewFeedbackContextEntrySchema),
+});
+
 const reviewInteractionIntentSchema = z.object({
   intent: z.enum(['explain', 'summarize', 'security', 'rerun', 'suppress']),
   triggerSource: z.enum(['automatic', 'command']),
@@ -65,6 +78,7 @@ export const reviewRequestSchema = z.object({
   diff: z.string().min(1, 'Diff is required'),
   files: z.array(reviewRequestFileSchema).optional(),
   reviewPolicy: reviewRequestPolicySchema.optional(),
+  feedbackContext: reviewFeedbackContextSchema.optional(),
   interactionIntent: reviewInteractionIntentSchema.optional(),
   memoryContext: reviewMemoryContextSchema.optional(),
 });
@@ -167,6 +181,19 @@ function normalizeReviewRequestPolicy(policy: z.output<typeof reviewRequestPolic
   };
 }
 
+function normalizeReviewFeedbackContext(feedbackContext: z.output<typeof reviewFeedbackContextSchema>) {
+  return {
+    summary: feedbackContext.summary,
+    entries: feedbackContext.entries.map((entry) => ({
+      category: entry.category,
+      reason: entry.reason,
+      ...(entry.findingPath ? { findingPath: entry.findingPath } : {}),
+      ...(typeof entry.findingLine === 'number' ? { findingLine: entry.findingLine } : {}),
+      ...(entry.findingFingerprint ? { findingFingerprint: entry.findingFingerprint } : {}),
+    })),
+  };
+}
+
 function normalizeReviewInteractionIntent(intent: z.output<typeof reviewInteractionIntentSchema>) {
   return {
     intent: intent.intent,
@@ -252,6 +279,7 @@ export function parseReviewRequest(input: unknown): ReviewRequest {
     diff: parsed.data.diff,
     ...(parsed.data.files ? { files: parsed.data.files.map(normalizeReviewRequestFile) } : {}),
     ...(parsed.data.reviewPolicy ? { reviewPolicy: normalizeReviewRequestPolicy(parsed.data.reviewPolicy) } : {}),
+    ...(parsed.data.feedbackContext ? { feedbackContext: normalizeReviewFeedbackContext(parsed.data.feedbackContext) } : {}),
     ...(parsed.data.interactionIntent ? { interactionIntent: normalizeReviewInteractionIntent(parsed.data.interactionIntent) } : {}),
     ...(parsed.data.memoryContext ? { memoryContext: normalizeReviewMemoryContext(parsed.data.memoryContext) } : {}),
   };

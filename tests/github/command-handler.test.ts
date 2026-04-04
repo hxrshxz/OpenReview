@@ -21,6 +21,73 @@ describe('pull request command contracts', () => {
     });
   });
 
+  it.each([
+    [
+      '/openreview feedback false-positive path src/github/webhook-handler.ts line 25 reason raw body verification already happens upstream',
+      {
+        kind: 'feedback',
+        feedbackType: 'false_positive',
+        path: 'src/github/webhook-handler.ts',
+        line: 25,
+        reason: 'raw body verification already happens upstream',
+        precedence: 'command',
+      },
+    ],
+    [
+      '/openreview feedback accepted-risk path src/legacy/auth.ts line 14 reason legacy public endpoint is intentionally preserved for compatibility',
+      {
+        kind: 'feedback',
+        feedbackType: 'accepted_risk',
+        path: 'src/legacy/auth.ts',
+        line: 14,
+        reason: 'legacy public endpoint is intentionally preserved for compatibility',
+        precedence: 'command',
+      },
+    ],
+    [
+      '/openreview feedback ignore path src/github/webhook-handler.ts line 25 reason duplicate of the existing trust-boundary note',
+      {
+        kind: 'feedback',
+        feedbackType: 'ignore',
+        path: 'src/github/webhook-handler.ts',
+        line: 25,
+        reason: 'duplicate of the existing trust-boundary note',
+        precedence: 'command',
+      },
+    ],
+    [
+      '/openreview feedback helpful reason the walkthrough made the webhook regression easy to verify',
+      {
+        kind: 'feedback',
+        feedbackType: 'helpful',
+        reason: 'the walkthrough made the webhook regression easy to verify',
+        precedence: 'command',
+      },
+    ],
+    [
+      '/openreview feedback not-helpful reason this rerun repeated already accepted migration churn',
+      {
+        kind: 'feedback',
+        feedbackType: 'not_helpful',
+        reason: 'this rerun repeated already accepted migration churn',
+        precedence: 'command',
+      },
+    ],
+  ] as const)('parses the explicit feedback command "%s"', (body, expected) => {
+    expect(parsePullRequestCommand(body)).toEqual(expected);
+  });
+
+  it.each([
+    '/openreview feedback false-positive path src/github/webhook-handler.ts line 0 reason invalid zero line',
+    '/openreview feedback accepted-risk path src/legacy/auth.ts line -3 reason invalid negative line',
+  ])('rejects finding-targeted feedback commands with non-positive line numbers: "%s"', (body) => {
+    expect(() => parsePullRequestCommand(body)).toThrowError(
+      expect.objectContaining<Partial<PullRequestCommandError>>({
+        code: 'UNSUPPORTED_REVIEW_COMMAND',
+      }),
+    );
+  });
+
   it('rejects unsupported commands with a stable unsupported-command error', () => {
     expect(() => parsePullRequestCommand('/openreview dance now')).toThrowError(
       expect.objectContaining<Partial<PullRequestCommandError>>({

@@ -61,6 +61,19 @@ export interface ReviewMemoryContext {
   };
 }
 
+export interface ReviewFeedbackContextEntry {
+  readonly category: 'false_positive' | 'accepted_risk' | 'ignore' | 'helpful' | 'not_helpful';
+  readonly reason: string;
+  readonly findingPath?: string;
+  readonly findingLine?: number;
+  readonly findingFingerprint?: string;
+}
+
+export interface ReviewFeedbackContext {
+  readonly summary: string;
+  readonly entries: readonly ReviewFeedbackContextEntry[];
+}
+
 export interface ReviewRequest {
   readonly repository: string;
   readonly pullRequestNumber: number;
@@ -70,6 +83,7 @@ export interface ReviewRequest {
   readonly diff: string;
   readonly files?: readonly ReviewRequestFile[];
   readonly reviewPolicy?: ReviewRequestPolicy;
+  readonly feedbackContext?: ReviewFeedbackContext;
   readonly interactionIntent?: {
     readonly intent: 'explain' | 'summarize' | 'security' | 'rerun' | 'suppress';
     readonly triggerSource: 'automatic' | 'command';

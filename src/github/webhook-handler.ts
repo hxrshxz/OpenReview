@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 
-import { parsePullRequestCommand, parsePullRequestCommentIntent } from './command-handler.js';
+import { parsePullRequestCommand, parsePullRequestCommentIntent, type ReviewFeedbackType } from './command-handler.js';
 import { createReviewRunner, type ReviewRunner } from '../jobs/review-runner.js';
 import { createReviewStateStore, type ReviewStateStore } from '../storage/sqlite.js';
 import type { Env } from '../config/env.js';
@@ -21,13 +21,18 @@ export interface AcceptedWebhookRun {
   readonly reviewRunId: string;
 }
 
+export interface RecordedWebhookRun {
+  readonly status: 'recorded';
+  readonly deliveryId: string;
+}
+
 export interface IgnoredWebhookRun {
   readonly status: 'ignored';
   readonly deliveryId: string;
 }
 
 export interface GitHubWebhookHandler {
-  handleDelivery(input: GitHubWebhookRequest): Promise<AcceptedWebhookRun | IgnoredWebhookRun>;
+  handleDelivery(input: GitHubWebhookRequest): Promise<AcceptedWebhookRun | IgnoredWebhookRun | RecordedWebhookRun>;
 }
 
 export interface CreateGitHubWebhookHandlerOptions {
@@ -70,6 +75,13 @@ interface IssueCommentWebhookPayload {
   readonly comment?: {
     readonly body?: string;
   };
+}
+
+interface ParsedFeedbackCommand {
+  readonly category: ReviewFeedbackType;
+  readonly reason: string;
+  readonly path?: string;
+  readonly line?: number;
 }
 
 export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOptions = {}): GitHubWebhookHandler {
@@ -154,6 +166,26 @@ export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOp
         return {
           status: 'ignored',
           deliveryId: input.deliveryId,
+        };
+      }
+
+      if (payload.eventAction === 'issue_comment' && payload.feedback) {
+        const result = store.recordFeedbackDelivery({
+          deliveryId: input.deliveryId,
+          eventName: input.eventName,
+          action: payload.action,
+          repository: payload.repository,
+          pullRequestNumber: payload.pullRequestNumber,
+          installationId: payload.installationId,
+          category: payload.feedback.category,
+          reason: payload.feedback.reason,
+          ...(payload.feedback.path ? { findingPath: payload.feedback.path } : {}),
+          ...(typeof payload.feedback.line === 'number' ? { findingLine: payload.feedback.line } : {}),
+        });
+
+        return {
+          status: 'recorded',
+          deliveryId: result.deliveryId,
         };
       }
 
@@ -291,6 +323,7 @@ function parseIssueCommentPayload(body: string): {
   headSha?: string;
   pathScope?: string;
   interactionIntent?: 'explain' | 'summarize' | 'security' | 'rerun' | 'suppress';
+  feedback?: ParsedFeedbackCommand;
   ignored?: true;
 } {
   let payload: IssueCommentWebhookPayload;
@@ -323,6 +356,22 @@ function parseIssueCommentPayload(body: string): {
 
   if (/^\/openreview\b/i.test(trimmedBody)) {
     const command = parsePullRequestCommand(commentBody);
+
+    if (command.kind === 'feedback') {
+      return {
+        eventAction: 'issue_comment',
+        action,
+        installationId,
+        repository,
+        pullRequestNumber,
+        feedback: {
+          category: command.feedbackType,
+          reason: command.reason,
+          ...(command.path ? { path: command.path } : {}),
+          ...(typeof command.line === 'number' ? { line: command.line } : {}),
+        },
+      };
+    }
 
     return {
       eventAction: 'issue_comment',

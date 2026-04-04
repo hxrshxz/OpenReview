@@ -86,6 +86,11 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
           repository: input.repository,
           pullRequestNumber: input.pullRequestNumber,
           expectedHeadSha: resolvedHeadSha,
+          feedback: options.store.listReviewFeedback({
+            repository: input.repository,
+            pullRequestNumber: input.pullRequestNumber,
+            limit: 5,
+          }),
           ...(input.pathScope ? { pathScope: input.pathScope } : {}),
           ...(input.interactionIntent ? { interactionIntent: input.interactionIntent } : {}),
           ...(input.triggerSource ? { triggerSource: input.triggerSource } : {}),
