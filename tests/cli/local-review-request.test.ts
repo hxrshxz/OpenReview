@@ -12,7 +12,7 @@ describe('local review request contracts', () => {
     }
   });
 
-  it('builds a canonical ReviewRequest for staged changes with repo policy attached', async () => {
+  it('builds a canonical ReviewRequest for staged changes with repo policy and memory context attached', async () => {
     const repo = await createGitFixtureRepo('staged');
     fixtures.push(repo);
 
@@ -25,6 +25,19 @@ describe('local review request contracts', () => {
       expect.objectContaining({
         reviewPolicy: expect.objectContaining({
           instructions: 'Focus on auth and webhook edge cases.',
+        }),
+        memoryContext: expect.objectContaining({
+          summary: expect.stringContaining('README.md'),
+          sources: expect.arrayContaining([
+            expect.objectContaining({ path: 'README.md' }),
+            expect.objectContaining({ path: 'package.json' }),
+          ]),
+          selectedSources: expect.arrayContaining([
+            expect.objectContaining({ path: 'docs/architecture.md' }),
+          ]),
+          diagnostics: expect.objectContaining({
+            selectionStatus: 'hit',
+          }),
         }),
         diff: expect.stringContaining('verifySignature'),
         files: [
@@ -51,6 +64,14 @@ describe('local review request contracts', () => {
         repository: expect.any(String),
         headSha: expect.any(String),
         diff: expect.stringContaining('verifySignature'),
+        memoryContext: expect.objectContaining({
+          sources: expect.arrayContaining([
+            expect.objectContaining({ path: 'README.md' }),
+          ]),
+          diagnostics: expect.objectContaining({
+            selectionStatus: expect.stringMatching(/hit|miss/),
+          }),
+        }),
       }),
     );
 
@@ -64,6 +85,14 @@ describe('local review request contracts', () => {
         repository: expect.any(String),
         headSha: expect.any(String),
         diff: expect.stringContaining('verifySignature'),
+        memoryContext: expect.objectContaining({
+          sources: expect.arrayContaining([
+            expect.objectContaining({ path: 'README.md' }),
+          ]),
+          diagnostics: expect.objectContaining({
+            selectionStatus: expect.stringMatching(/hit|miss/),
+          }),
+        }),
       }),
     );
   });
