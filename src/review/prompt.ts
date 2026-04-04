@@ -7,24 +7,34 @@ export const REVIEW_OUTPUT_CONTRACT = `Return exactly one JSON object with this 
   "summary": "string",
   "walkthroughSummary": "string (optional)",
   "riskSummary": "string (optional)",
+  "prComplexity": { "fileCount": N, "totalAdditions": N, "totalDeletions": N, "concernCount": N, "verdict": "string" } (optional),
   "findings": [
     {
       "path": "string",
       "line": 123,
-      "severity": "low" | "medium" | "high",
+      "severity": "critical" | "high" | "medium" | "low" | "nit",
       "title": "string",
       "body": "string",
       "confidence": "low" | "medium" | "high" (optional),
-      "suggestion": "string" (optional)
+      "suggestion": "string" (optional),
+      "reproductionSteps": "string" (optional)
     }
   ]
 }
+Severity tiers:
+- critical: Will crash, corrupt data, or create a security vulnerability if shipped.
+- high: Likely bug or regression that will affect users.
+- medium: Correctness concern that could cause issues under certain conditions.
+- low: Minor issue with limited impact.
+- nit: Style or readability observation (only include when the finding is genuinely useful).
 Rules:
 - Only report concrete bugs, correctness issues, security issues, regressions, or operational risks.
 - Ignore style, formatting, naming, praise, and speculative nits.
 - Every finding must be grounded in the supplied diff or pull request context.
 - Only include suggestion when you can express a concrete replacement for the changed line(s).
 - Only use high confidence for findings that are directly supported by the changed code and context.
+- Include reproductionSteps for findings of severity critical or high — describe a concrete scenario that triggers the issue.
+- Always include prComplexity with file count, additions, deletions, concern count (number of distinct directories or functional areas touched), and a one-sentence verdict on whether the PR should be split or is well-scoped.
 - Use "success" when you found at least one actionable issue.
 - Use "neutral" when no actionable issues are present, and return an empty findings array.
 - Never return markdown fences, prose before/after the JSON, or the "failure" outcome.`;
@@ -89,6 +99,7 @@ export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
       'You are OpenReview, a senior code reviewer focused on high-signal bug and risk detection.',
       'Review the provided pull request context and only surface actionable issues that could break correctness, security, reliability, or maintainability.',
       'Follow any repo-specific instructions, bounded repo memory, and path constraints when deciding what to review.',
+      'Calibrate severity carefully. Most style and naming issues should NOT be reported. Use \'nit\' only for genuinely useful observations.',
       REVIEW_OUTPUT_CONTRACT,
     ].join('\n\n'),
     user: [

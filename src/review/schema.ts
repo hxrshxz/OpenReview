@@ -24,6 +24,7 @@ const reviewRequestPolicySchema = z.object({
   limits: z.object({
     maxFiles: z.number().int().positive().optional(),
     maxDiffLines: z.number().int().positive().optional(),
+    maxComments: z.number().int().positive().optional(),
   }).optional(),
 });
 
@@ -91,6 +92,7 @@ export const reviewFindingSchema = z.object({
   body: z.string().min(1, 'Finding body is required'),
   confidence: z.enum(['low', 'medium', 'high']).optional(),
   suggestion: z.string().min(1, 'Finding suggestion must not be empty').optional(),
+  reproductionSteps: z.string().min(1, 'Finding reproduction steps must not be empty').optional(),
 });
 
 export const reviewUsageSchema = z.object({
@@ -109,10 +111,19 @@ export const reviewDiagnosticsSchema = z.object({
   message: z.string().min(1).optional(),
 });
 
+export const prComplexitySchema = z.object({
+  fileCount: z.number().int().nonnegative(),
+  totalAdditions: z.number().int().nonnegative(),
+  totalDeletions: z.number().int().nonnegative(),
+  concernCount: z.number().int().nonnegative(),
+  verdict: z.string().min(1, 'PR complexity verdict is required'),
+});
+
 export const reviewResultSchema = z.object({
   summary: z.string().min(1, 'Summary is required'),
   walkthroughSummary: z.string().min(1, 'Walkthrough summary must not be empty').optional(),
   riskSummary: z.string().min(1, 'Risk summary must not be empty').optional(),
+  prComplexity: prComplexitySchema.optional(),
   findings: z.array(reviewFindingSchema),
   outcome: z.enum(reviewOutcomes),
   diagnostics: reviewDiagnosticsSchema.optional(),
@@ -175,6 +186,7 @@ function normalizeReviewRequestPolicy(policy: z.output<typeof reviewRequestPolic
           limits: {
             ...(typeof policy.limits.maxFiles === 'number' ? { maxFiles: policy.limits.maxFiles } : {}),
             ...(typeof policy.limits.maxDiffLines === 'number' ? { maxDiffLines: policy.limits.maxDiffLines } : {}),
+            ...(typeof policy.limits.maxComments === 'number' ? { maxComments: policy.limits.maxComments } : {}),
           },
         }
       : {}),
@@ -308,8 +320,10 @@ export function parseReviewResult(input: unknown): ReviewResult {
       body: finding.body,
       ...(finding.confidence ? { confidence: finding.confidence } : {}),
       ...(finding.suggestion ? { suggestion: finding.suggestion } : {}),
+      ...(finding.reproductionSteps ? { reproductionSteps: finding.reproductionSteps } : {}),
     })),
     outcome: parsed.data.outcome,
+    ...(parsed.data.prComplexity ? { prComplexity: parsed.data.prComplexity } : {}),
     ...(parsed.data.diagnostics ? { diagnostics: normalizeReviewDiagnostics(parsed.data.diagnostics) } : {}),
   };
 }
