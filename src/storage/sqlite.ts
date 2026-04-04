@@ -1,10 +1,11 @@
 import Database from 'better-sqlite3';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import type { ReviewRequest, ReviewResult } from '../review/review-engine.js';
 
 export type ReviewRunPhase = 'collecting_context' | 'queued' | 'reviewed' | 'failed';
 export type ReviewRunStatus = 'in_progress' | 'queued' | 'completed' | 'failed';
+const MAX_REVIEW_FEEDBACK_PER_PULL_REQUEST = 5;
 
 export interface WebhookDeliveryRecord {
   readonly deliveryId: string;
@@ -12,9 +13,9 @@ export interface WebhookDeliveryRecord {
   readonly action: string;
   readonly repository: string;
   readonly pullRequestNumber: number;
-  readonly headSha: string;
+  readonly headSha?: string;
   readonly installationId: number;
-  readonly status: 'accepted' | 'ignored' | 'failed';
+  readonly status: 'accepted' | 'ignored' | 'recorded' | 'failed';
   readonly reviewRunId?: string;
   readonly errorCode?: string;
   readonly errorMessage?: string;
@@ -49,6 +50,17 @@ export interface ReviewPublicationRecord {
   readonly updatedAt: string;
 }
 
+export interface ReviewFeedbackRecord {
+  readonly category: 'false_positive' | 'accepted_risk' | 'ignore' | 'helpful' | 'not_helpful';
+  readonly repository: string;
+  readonly pullRequestNumber: number;
+  readonly reason: string;
+  readonly findingPath?: string;
+  readonly findingLine?: number;
+  readonly findingFingerprint?: string;
+  readonly createdAt: string;
+}
+
 export interface CreateReviewStateStoreOptions {
   readonly databasePath: string;
   readonly now?: () => Date;
@@ -60,8 +72,9 @@ export interface CreateWebhookDeliveryInput {
   readonly action: string;
   readonly repository: string;
   readonly pullRequestNumber: number;
-  readonly headSha: string;
+  readonly headSha?: string;
   readonly installationId: number;
+  readonly status?: WebhookDeliveryRecord['status'];
 }
 
 export interface CreateReviewRunInput {
@@ -96,6 +109,28 @@ export interface ReviewStateStore {
   markPublicationSuperseded(reviewRunId: string, supersededByRunId: string): void;
   findReviewPublication(reviewRunId: string): ReviewPublicationRecord | null;
   findLatestPublicationForPullRequest(input: { repository: string; pullRequestNumber: number; excludeReviewRunId?: string }): ReviewPublicationRecord | null;
+  recordReviewFeedback(input: {
+    repository: string;
+    pullRequestNumber: number;
+    category: ReviewFeedbackRecord['category'];
+    reason: string;
+    findingPath?: string;
+    findingLine?: number;
+  }): ReviewFeedbackRecord;
+  recordFeedbackDelivery(input: {
+    deliveryId: string;
+    eventName: string;
+    action: string;
+    repository: string;
+    pullRequestNumber: number;
+    installationId: number;
+    category: ReviewFeedbackRecord['category'];
+    reason: string;
+    findingPath?: string;
+    findingLine?: number;
+  }): { status: 'recorded' | 'duplicate'; deliveryId: string };
+  listReviewFeedback(input: { repository: string; pullRequestNumber: number; limit?: number }): ReviewFeedbackRecord[];
+  listRecentReviewFeedback(limit?: number): ReviewFeedbackRecord[];
   listWebhookDeliveries(): WebhookDeliveryRecord[];
   listReviewRuns(): ReviewRunRecord[];
   listReviewPublications(): ReviewPublicationRecord[];
@@ -115,7 +150,7 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
       action TEXT NOT NULL,
       repository TEXT NOT NULL,
       pull_request_number INTEGER NOT NULL,
-      head_sha TEXT NOT NULL,
+      head_sha TEXT,
       installation_id INTEGER NOT NULL,
       status TEXT NOT NULL,
       review_run_id TEXT,
@@ -156,7 +191,24 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
       updated_at TEXT NOT NULL,
       FOREIGN KEY (review_run_id) REFERENCES review_runs (id)
     );
+
+    CREATE TABLE IF NOT EXISTS review_feedback (
+      feedback_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      repository TEXT NOT NULL,
+      pull_request_number INTEGER NOT NULL,
+      category TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      finding_path TEXT,
+      finding_line INTEGER,
+      finding_fingerprint TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS review_feedback_repo_pr_idx
+      ON review_feedback (repository, pull_request_number, created_at DESC, feedback_id DESC);
   `);
+
+  ensureWebhookDeliveriesHeadShaNullable(db);
 
   ensureColumn(db, 'review_publications', 'inline_comment_ids_json', 'TEXT');
   ensureColumn(db, 'review_publications', 'inline_error_code', 'TEXT');
@@ -166,7 +218,7 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
     INSERT INTO webhook_deliveries (
       delivery_id, event_name, action, repository, pull_request_number, head_sha, installation_id, status, received_at
     ) VALUES (
-      @deliveryId, @eventName, @action, @repository, @pullRequestNumber, @headSha, @installationId, 'accepted', @receivedAt
+      @deliveryId, @eventName, @action, @repository, @pullRequestNumber, @headSha, @installationId, @status, @receivedAt
     )
   `);
 
@@ -271,6 +323,101 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
     LIMIT 1
   `);
   const selectAllPublications = db.prepare(`SELECT * FROM review_publications ORDER BY created_at ASC`);
+  const insertFeedback = db.prepare(`
+    INSERT INTO review_feedback (
+      repository,
+      pull_request_number,
+      category,
+      reason,
+      finding_path,
+      finding_line,
+      finding_fingerprint,
+      created_at
+    ) VALUES (
+      @repository,
+      @pullRequestNumber,
+      @category,
+      @reason,
+      @findingPath,
+      @findingLine,
+      @findingFingerprint,
+      @createdAt
+    )
+  `);
+  const selectFeedbackForPullRequest = db.prepare(`
+    SELECT * FROM review_feedback
+    WHERE repository = @repository AND pull_request_number = @pullRequestNumber
+    ORDER BY created_at DESC, feedback_id DESC
+    LIMIT @limit
+  `);
+  const selectRecentFeedback = db.prepare(`
+    SELECT * FROM review_feedback
+    ORDER BY created_at DESC, feedback_id DESC
+    LIMIT ?
+  `);
+  const pruneFeedbackForPullRequest = db.prepare(`
+    DELETE FROM review_feedback
+    WHERE feedback_id IN (
+      SELECT feedback_id FROM review_feedback
+      WHERE repository = @repository AND pull_request_number = @pullRequestNumber
+      ORDER BY created_at DESC, feedback_id DESC
+      LIMIT -1 OFFSET @limit
+    )
+  `);
+  const recordFeedbackDeliveryTransaction = db.transaction((input: {
+    deliveryId: string;
+    eventName: string;
+    action: string;
+    repository: string;
+    pullRequestNumber: number;
+    installationId: number;
+    category: ReviewFeedbackRecord['category'];
+    reason: string;
+    findingPath?: string;
+    findingLine?: number;
+  }): { status: 'recorded' | 'duplicate'; deliveryId: string } => {
+    const existing = selectDeliveryById.get(input.deliveryId);
+    if (existing) {
+      return {
+        status: 'duplicate',
+        deliveryId: input.deliveryId,
+      };
+    }
+
+    const createdAt = now().toISOString();
+    insertFeedback.run({
+      repository: input.repository,
+      pullRequestNumber: input.pullRequestNumber,
+      category: input.category,
+      reason: input.reason,
+      findingPath: input.findingPath ?? null,
+      findingLine: input.findingLine ?? null,
+      findingFingerprint: createFindingFingerprint(input.findingPath, input.findingLine),
+      createdAt,
+    });
+    pruneFeedbackForPullRequest.run({
+      repository: input.repository,
+      pullRequestNumber: input.pullRequestNumber,
+      limit: MAX_REVIEW_FEEDBACK_PER_PULL_REQUEST,
+    });
+
+    insertDelivery.run({
+      deliveryId: input.deliveryId,
+      eventName: input.eventName,
+      action: input.action,
+      repository: input.repository,
+      pullRequestNumber: input.pullRequestNumber,
+      headSha: null,
+      installationId: input.installationId,
+      status: 'recorded',
+      receivedAt: now().toISOString(),
+    });
+
+    return {
+      status: 'recorded',
+      deliveryId: input.deliveryId,
+    };
+  });
 
   return {
     createWebhookDelivery(input) {
@@ -279,6 +426,8 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
       try {
         insertDelivery.run({
           ...input,
+          headSha: input.headSha ?? null,
+          status: input.status ?? 'accepted',
           receivedAt,
         });
 
@@ -399,6 +548,45 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
       return row ? mapReviewPublication(row) : null;
     },
 
+    recordReviewFeedback(input) {
+      const createdAt = now().toISOString();
+      insertFeedback.run({
+        repository: input.repository,
+        pullRequestNumber: input.pullRequestNumber,
+        category: input.category,
+        reason: input.reason,
+        findingPath: input.findingPath ?? null,
+        findingLine: input.findingLine ?? null,
+        findingFingerprint: createFindingFingerprint(input.findingPath, input.findingLine),
+        createdAt,
+      });
+      pruneFeedbackForPullRequest.run({
+        repository: input.repository,
+        pullRequestNumber: input.pullRequestNumber,
+        limit: MAX_REVIEW_FEEDBACK_PER_PULL_REQUEST,
+      });
+
+      return mapReviewFeedback(selectRecentFeedback.get(1));
+    },
+
+    recordFeedbackDelivery(input) {
+      return recordFeedbackDeliveryTransaction(input);
+    },
+
+    listReviewFeedback(input) {
+      const limit = input.limit ?? 5;
+
+      return selectFeedbackForPullRequest.all({
+        repository: input.repository,
+        pullRequestNumber: input.pullRequestNumber,
+        limit,
+      }).map(mapReviewFeedback).reverse();
+    },
+
+    listRecentReviewFeedback(limit = 8) {
+      return selectRecentFeedback.all(limit).map(mapReviewFeedback);
+    },
+
     listWebhookDeliveries() {
       return selectAllDeliveries.all().map(mapWebhookDelivery);
     },
@@ -426,7 +614,7 @@ function mapWebhookDelivery(row: unknown): WebhookDeliveryRecord {
     action: String(record.action),
     repository: String(record.repository),
     pullRequestNumber: Number(record.pull_request_number),
-    headSha: String(record.head_sha),
+    ...(typeof record.head_sha === 'string' ? { headSha: record.head_sha } : {}),
     installationId: Number(record.installation_id),
     status: record.status as WebhookDeliveryRecord['status'],
     ...(typeof record.review_run_id === 'string' ? { reviewRunId: record.review_run_id } : {}),
@@ -475,6 +663,21 @@ function mapReviewPublication(row: unknown): ReviewPublicationRecord {
   };
 }
 
+function mapReviewFeedback(row: unknown): ReviewFeedbackRecord {
+  const record = row as Record<string, unknown>;
+
+  return {
+    category: record.category as ReviewFeedbackRecord['category'],
+    repository: String(record.repository),
+    pullRequestNumber: Number(record.pull_request_number),
+    reason: String(record.reason),
+    ...(typeof record.finding_path === 'string' ? { findingPath: record.finding_path } : {}),
+    ...(typeof record.finding_line === 'number' ? { findingLine: record.finding_line } : {}),
+    ...(typeof record.finding_fingerprint === 'string' ? { findingFingerprint: record.finding_fingerprint } : {}),
+    createdAt: String(record.created_at),
+  };
+}
+
 function ensureColumn(db: Database.Database, table: string, column: string, type: string): void {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<Record<string, unknown>>;
   const hasColumn = columns.some((entry) => entry.name === column);
@@ -483,6 +686,75 @@ function ensureColumn(db: Database.Database, table: string, column: string, type
   }
 }
 
+function ensureWebhookDeliveriesHeadShaNullable(db: Database.Database): void {
+  const columns = db.prepare('PRAGMA table_info(webhook_deliveries)').all() as Array<Record<string, unknown>>;
+  const headShaColumn = columns.find((entry) => entry.name === 'head_sha');
+  if (!headShaColumn || Number(headShaColumn.notnull) === 0) {
+    return;
+  }
+
+  db.pragma('foreign_keys = OFF');
+
+  db.exec(`
+    CREATE TABLE webhook_deliveries_new (
+      delivery_id TEXT PRIMARY KEY,
+      event_name TEXT NOT NULL,
+      action TEXT NOT NULL,
+      repository TEXT NOT NULL,
+      pull_request_number INTEGER NOT NULL,
+      head_sha TEXT,
+      installation_id INTEGER NOT NULL,
+      status TEXT NOT NULL,
+      review_run_id TEXT,
+      error_code TEXT,
+      error_message TEXT,
+      received_at TEXT NOT NULL
+    );
+
+    INSERT INTO webhook_deliveries_new (
+      delivery_id,
+      event_name,
+      action,
+      repository,
+      pull_request_number,
+      head_sha,
+      installation_id,
+      status,
+      review_run_id,
+      error_code,
+      error_message,
+      received_at
+    )
+    SELECT
+      delivery_id,
+      event_name,
+      action,
+      repository,
+      pull_request_number,
+      head_sha,
+      installation_id,
+      status,
+      review_run_id,
+      error_code,
+      error_message,
+      received_at
+    FROM webhook_deliveries;
+
+    DROP TABLE webhook_deliveries;
+    ALTER TABLE webhook_deliveries_new RENAME TO webhook_deliveries;
+  `);
+
+  db.pragma('foreign_keys = ON');
+}
+
 function isSqliteConstraintError(error: unknown): boolean {
   return error instanceof Error && /UNIQUE constraint failed/i.test(error.message);
+}
+
+function createFindingFingerprint(path: string | undefined, line: number | undefined): string | null {
+  if (!path || typeof line !== 'number') {
+    return null;
+  }
+
+  return createHash('sha256').update(`${path}:${line}`).digest('hex');
 }

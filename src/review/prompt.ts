@@ -54,6 +54,18 @@ export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
       ].filter((line): line is string => line !== null).join('\n')
     : 'No repo-specific review policy was provided.';
 
+  const feedbackSummary = request.feedbackContext
+    ? [
+        request.feedbackContext.summary,
+        ...request.feedbackContext.entries.map((entry) => {
+          const target = entry.findingPath && typeof entry.findingLine === 'number'
+            ? ` on ${entry.findingPath}:${entry.findingLine}`
+            : '';
+          return `- ${entry.category}${target}: ${entry.reason}`;
+        }),
+      ].join('\n')
+    : 'No explicit feedback context was provided.';
+
   const memorySummary = request.memoryContext
     ? [
         request.memoryContext.summary,
@@ -87,6 +99,8 @@ export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
       `Body: ${request.body.trim() === '' ? '(empty)' : request.body}`,
       'Repo Review Policy:',
       reviewPolicySummary,
+      'Explicit Feedback Context:',
+      feedbackSummary,
       'Repo Memory:',
       memorySummary,
       'Changed Files:',

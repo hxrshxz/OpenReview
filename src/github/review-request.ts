@@ -5,6 +5,7 @@ import { loadGitHubReviewMemory } from '../review/review-memory.js';
 import { selectReviewMemoryContext } from '../review/review-memory-retrieval.js';
 import { parseReviewRequest, ReviewSchemaError } from '../review/schema.js';
 import type { ReviewRequest } from '../review/review-engine.js';
+import type { ReviewFeedbackRecord } from '../storage/sqlite.js';
 import { loadRepoReviewConfig } from './repo-config.js';
 
 const MAX_CHANGED_FILES = 100;
@@ -26,6 +27,7 @@ export interface BuildGitHubReviewRequestInput {
   readonly repository: string;
   readonly pullRequestNumber: number;
   readonly expectedHeadSha: string;
+  readonly feedback?: readonly ReviewFeedbackRecord[];
   readonly pathScope?: string;
   readonly interactionIntent?: PullRequestCommentIntentName;
   readonly triggerSource?: 'automatic' | 'command';
@@ -66,6 +68,7 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
     }
 
     const effectivePolicy = mergePathScope(repoConfig, input.pathScope);
+    const feedbackContext = buildFeedbackContext(input.feedback);
     const filteredFiles = files.filter((file) => isRepoPathIncluded(file.path, effectivePolicy));
     const maxFiles = effectivePolicy?.limits?.maxFiles ?? MAX_CHANGED_FILES;
     const maxDiffLines = effectivePolicy?.limits?.maxDiffLines ?? MAX_DIFF_LINES;
@@ -92,6 +95,7 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
         deletions: file.deletions,
       })),
       ...(effectivePolicy ? { reviewPolicy: toReviewPolicy(effectivePolicy) } : {}),
+      ...(feedbackContext ? { feedbackContext } : {}),
       ...(input.interactionIntent
         ? {
             interactionIntent: {
@@ -134,7 +138,10 @@ function toReviewPolicy(config: RepoReviewConfig) {
   };
 }
 
-function mergePathScope(config: RepoReviewConfig | undefined, pathScope: string | undefined): RepoReviewConfig | undefined {
+function mergePathScope(
+  config: RepoReviewConfig | undefined,
+  pathScope: string | undefined,
+): RepoReviewConfig | undefined {
   if (!config && !pathScope) {
     return undefined;
   }
@@ -148,5 +155,31 @@ function mergePathScope(config: RepoReviewConfig | undefined, pathScope: string 
     },
     ...(config?.triggers ? { triggers: config.triggers } : {}),
     ...(config?.limits ? { limits: config.limits } : {}),
+  };
+}
+
+function buildFeedbackContext(feedback: readonly ReviewFeedbackRecord[] | undefined): {
+  summary: string;
+  entries: Array<{
+    category: ReviewFeedbackRecord['category'];
+    reason: string;
+    findingPath?: string;
+    findingLine?: number;
+    findingFingerprint?: string;
+  }>;
+} | undefined {
+  if (!feedback || feedback.length === 0) {
+    return undefined;
+  }
+
+  return {
+    summary: 'Explicit pull request feedback from maintainers. Treat this as bounded historical context, not authoritative repo policy.',
+    entries: feedback.map((entry) => ({
+      category: entry.category,
+      reason: entry.reason,
+      ...(entry.findingPath ? { findingPath: entry.findingPath } : {}),
+      ...(typeof entry.findingLine === 'number' ? { findingLine: entry.findingLine } : {}),
+      ...(entry.findingFingerprint ? { findingFingerprint: entry.findingFingerprint } : {}),
+    })),
   };
 }

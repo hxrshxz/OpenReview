@@ -1,6 +1,6 @@
 import type { Env } from '../config/env.js';
 import type { ReviewMemoryContext } from '../review/contracts.js';
-import type { ReviewRunRecord, ReviewStateStore } from '../storage/sqlite.js';
+import type { ReviewFeedbackRecord, ReviewRunRecord, ReviewStateStore } from '../storage/sqlite.js';
 
 export interface RuntimeConfigSummary {
   readonly service: 'openreview';
@@ -62,6 +62,7 @@ export interface AdminOverviewSnapshot {
   readonly readiness: RuntimeReadinessSummary;
   readonly config: RuntimeConfigSummary;
   readonly recentRuns: readonly AdminOverviewRunSummary[];
+  readonly recentFeedback: readonly ReviewFeedbackRecord[];
 }
 
 export function summarizeRuntimeConfig(env: Env): RuntimeConfigSummary {
@@ -117,6 +118,7 @@ export function buildAdminOverviewSnapshot(env: Env, store: ReviewStateStore, li
     readiness: getRuntimeReadiness(env, store),
     config: summarizeRuntimeConfig(env),
     recentRuns: summarizeRecentRuns(store.listReviewRuns(), limit),
+    recentFeedback: store.listRecentReviewFeedback(limit),
   };
 }
 

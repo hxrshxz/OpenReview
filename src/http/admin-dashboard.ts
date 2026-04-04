@@ -25,6 +25,16 @@ function renderAdminDashboard(overview: AdminOverviewSnapshot): string {
         </li>
       `).join('')
     : '<li>No review runs yet.</li>';
+  const feedbackItems = overview.recentFeedback.length > 0
+    ? overview.recentFeedback.map((feedback) => `
+        <li>
+          <strong>${escapeHtml(feedback.category)}</strong>
+          <div>${escapeHtml(feedback.repository)} #${feedback.pullRequestNumber}${feedback.findingPath && typeof feedback.findingLine === 'number' ? ` · ${escapeHtml(`${feedback.findingPath}:${feedback.findingLine}`)}` : ''}</div>
+          <div>reason: ${escapeHtml(feedback.reason)}</div>
+          <div>recorded: ${escapeHtml(feedback.createdAt)}</div>
+        </li>
+      `).join('')
+    : '<li>No explicit feedback recorded.</li>';
 
   return `<!doctype html>
 <html lang="en">
@@ -53,6 +63,10 @@ function renderAdminDashboard(overview: AdminOverviewSnapshot): string {
     <section class="card">
       <h2>Recent review runs</h2>
       <ul>${runItems}</ul>
+    </section>
+    <section class="card">
+      <h2>Recent feedback</h2>
+      <ul>${feedbackItems}</ul>
     </section>
     <section>
       <small>JSON overview: <code>/admin/api/overview</code></small>
