@@ -50,4 +50,26 @@ describe('local output renderer contracts', () => {
       ),
     ).toContain('selection: miss');
   });
+
+  it('renders optional walkthrough and risk summaries when providers return them', () => {
+    expect(
+      renderLocalReviewResult({
+        outcome: 'success',
+        summary: 'Found one high-risk issue in the webhook path.',
+        walkthroughSummary: 'The webhook path accepts the new signature result before preserving its trusted input.',
+        riskSummary: 'A forged webhook could reach downstream processing if signature inputs drift.',
+        findings: [],
+      } as any),
+    ).toContain('Walkthrough Summary:\nThe webhook path accepts the new signature result before preserving its trusted input.');
+
+    expect(
+      renderLocalReviewResult({
+        outcome: 'success',
+        summary: 'Found one high-risk issue in the webhook path.',
+        walkthroughSummary: 'The webhook path accepts the new signature result before preserving its trusted input.',
+        riskSummary: 'A forged webhook could reach downstream processing if signature inputs drift.',
+        findings: [],
+      } as any),
+    ).toContain('Risk Summary:\nA forged webhook could reach downstream processing if signature inputs drift.');
+  });
 });
