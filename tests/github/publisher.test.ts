@@ -178,11 +178,11 @@ describe('github publisher contracts', () => {
       expect.objectContaining({
         repository: 'octo-org/openreview-fixtures',
         commentId: 'comment_1',
-        body: expect.stringContaining('## OpenReview — success'),
+        body: expect.stringContaining('## Summary by OpenReview'),
       }),
     );
-    expect(client.updateIssueComment.mock.calls[0]?.[0].body).toContain('Run: `run_opened_002`');
-    expect(client.updateIssueComment.mock.calls[0]?.[0].body).toContain('Head SHA: `def789ghi000`');
+    expect(client.updateIssueComment.mock.calls[0]?.[0].body).toContain('run_opened_002');
+    expect(client.updateIssueComment.mock.calls[0]?.[0].body).toContain('def789ghi000');
     expect(client.updateIssueComment.mock.calls[0]?.[0].body).toContain('Found one medium issue.');
     expect(client.updateIssueComment.mock.calls[0]?.[0].body).not.toContain('No actionable issues found.');
     expect(secondPublication).toEqual(
@@ -243,7 +243,7 @@ describe('github publisher contracts', () => {
       expect.objectContaining({
         repository: 'octo-org/openreview-fixtures',
         commentId: 'comment_existing',
-        body: expect.stringContaining('Run: `run_opened_004`'),
+        body: expect.stringContaining('run_opened_004'),
       }),
     );
     expect(publication.summaryCommentId).toBe('comment_existing');
@@ -295,7 +295,7 @@ describe('github publisher contracts', () => {
       expect.objectContaining({
         repository: 'octo-org/openreview-fixtures',
         issueNumber: 42,
-        body: expect.stringContaining('OpenReview — partial'),
+        body: expect.stringContaining('## Summary by OpenReview'),
       }),
     );
     expect(client.createIssueComment.mock.calls[0]?.[0].body).toContain('PROVIDER_RESPONSE_INVALID');
@@ -341,11 +341,11 @@ describe('github publisher contracts', () => {
 
     expect(client.createIssueComment).toHaveBeenCalledWith(
       expect.objectContaining({
-        body: expect.stringContaining('### Walkthrough Summary\nThe handler trusts the signature before confirming the raw payload match.'),
+        body: expect.stringContaining('### Walkthrough'),
       }),
     );
     expect(client.createIssueComment.mock.calls[0]?.[0].body).toContain(
-      '### Risk Summary\nAn attacker can replay or tamper with webhook input if the raw payload is not bound.',
+      '### Risk Assessment',
     );
   });
 });

@@ -660,7 +660,7 @@ describe('Group 7: CLI output renderer', () => {
 
     const output = renderLocalReviewResult(result);
     const lines = output.split('\n');
-    const findingLines = lines.filter((l) => l.startsWith('- ['));
+    const findingLines = lines.filter((l) => /^- .*\[/.test(l));
 
     expect(findingLines[0]).toContain('[CRITICAL]');
     expect(findingLines[1]).toContain('[HIGH]');

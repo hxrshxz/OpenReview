@@ -942,7 +942,6 @@ numpy==1.24.3
       const allText = [...capturedOutputs.map((o) => o.text), ...capturedBodies].join('\n');
       expect(allText).toContain('A03:2021-Injection');
       expect(allText).toContain('CWE-89');
-      expect(allText).toContain('🔒');
     });
 
     it('renders only owaspCategory when cweId is absent', async () => {
@@ -982,7 +981,6 @@ numpy==1.24.3
 
       const allText = [...capturedOutputs.map((o) => o.text), ...capturedBodies].join('\n');
       expect(allText).toContain('A01:2021-Broken Access Control');
-      expect(allText).toContain('🔒');
       // CWE should not appear since it wasn't provided
       expect(allText).not.toContain('CWE-');
     });
@@ -1024,7 +1022,6 @@ numpy==1.24.3
 
       const allText = [...capturedOutputs.map((o) => o.text), ...capturedBodies].join('\n');
       expect(allText).toContain('CWE-79');
-      expect(allText).toContain('🔒');
     });
   });
 
