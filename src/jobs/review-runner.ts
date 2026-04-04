@@ -11,6 +11,7 @@ export interface ScheduleReviewInput {
   readonly headSha?: string;
   readonly pathScope?: string;
   readonly triggerSource?: 'automatic' | 'command';
+  readonly interactionIntent?: 'explain' | 'summarize' | 'security' | 'rerun' | 'suppress';
 }
 
 export interface ScheduleReviewResult {
@@ -86,6 +87,8 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
           pullRequestNumber: input.pullRequestNumber,
           expectedHeadSha: resolvedHeadSha,
           ...(input.pathScope ? { pathScope: input.pathScope } : {}),
+          ...(input.interactionIntent ? { interactionIntent: input.interactionIntent } : {}),
+          ...(input.triggerSource ? { triggerSource: input.triggerSource } : {}),
         });
 
         options.store.updateReviewRunContext(run.id, {

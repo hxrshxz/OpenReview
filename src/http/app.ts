@@ -54,8 +54,8 @@ export async function buildApp({ env, githubWebhookHandler, readinessCheck, regi
 
       return reply.code(202).send({
         accepted: true,
-        status: 'queued',
-        reviewRunId: result.reviewRunId,
+        status: result.status === 'ignored' ? 'ignored' : 'queued',
+        ...(result.status === 'accepted' ? { reviewRunId: result.reviewRunId } : {}),
       });
     });
   }
