@@ -4,6 +4,13 @@ export interface PullRequestCommand {
   readonly precedence?: 'command';
 }
 
+export type PullRequestCommentIntentName = 'explain' | 'summarize' | 'security' | 'rerun' | 'suppress';
+
+export interface PullRequestCommentIntent {
+  readonly intent: PullRequestCommentIntentName;
+  readonly precedence: 'comment';
+}
+
 export class PullRequestCommandError extends Error {
   readonly code = 'UNSUPPORTED_REVIEW_COMMAND';
 
@@ -33,4 +40,108 @@ export function parsePullRequestCommand(body: string): PullRequestCommand {
   }
 
   throw new PullRequestCommandError();
+}
+
+export function parsePullRequestCommentIntent(body: string): PullRequestCommentIntent | null {
+  const normalized = body.trim().toLowerCase();
+
+  if (normalized === '') {
+    return null;
+  }
+
+  if (hasNegatedIntent(normalized)) {
+    return null;
+  }
+
+  if (matchesRequestedIntent(normalized, ['explain', 'walk me through'])) {
+    return {
+      intent: 'explain',
+      precedence: 'comment',
+    };
+  }
+
+  if (matchesRequestedIntent(normalized, ['summary', 'summarize'])) {
+    return {
+      intent: 'summarize',
+      precedence: 'comment',
+    };
+  }
+
+  if (matchesRequestedIntent(normalized, ['security'])) {
+    return {
+      intent: 'security',
+      precedence: 'comment',
+    };
+  }
+
+  if (matchesRequestedIntent(normalized, ['rerun'])) {
+    return {
+      intent: 'rerun',
+      precedence: 'comment',
+    };
+  }
+
+  if (matchesRequestedIntent(normalized, ['suppress'])) {
+    return {
+      intent: 'suppress',
+      precedence: 'comment',
+    };
+  }
+
+  return null;
+}
+
+function hasNegatedIntent(body: string): boolean {
+  return [
+    /\bdon't\s+(?:please\s+)?(?:rerun|explain|summar(?:y|ize)|suppress|review this(?: again)?(?: for)?\s+security|security)\b/,
+    /\bdo not\s+(?:please\s+)?(?:rerun|explain|summar(?:y|ize)|suppress|review this(?: again)?(?: for)?\s+security|security)\b/,
+    /\bno need to\s+(?:rerun|explain|summar(?:y|ize)|suppress|review this(?: again)?(?: for)?\s+security|security)\b/,
+    /\bplease do not\s+(?:rerun|explain|summar(?:y|ize)|suppress|review this(?: again)?(?: for)?\s+security|security)\b/,
+    /\bcan you not\s+(?:rerun|explain|summar(?:y|ize)|suppress|review this(?: again)?(?: for)?\s+security|security)\b/,
+    /\bcould you not\s+(?:rerun|explain|summar(?:y|ize)|suppress|review this(?: again)?(?: for)?\s+security|security)\b/,
+  ].some((pattern) => pattern.test(body));
+}
+
+function matchesRequestedIntent(body: string, keywords: readonly string[]): boolean {
+  const afterAddress = body.match(/^@openreview\b(?:\s*[:,]\s*|\s+)?(.*)$|^openreview\b(?:\s*[:,]\s*|\s+)(.*)$/)?.slice(1).find((value): value is string => typeof value === 'string');
+  if (!afterAddress) {
+    return false;
+  }
+
+  if (keywords.includes('explain')) {
+    return [
+      /^(?:please\s+)?(?:explain|walk me through)(?:\s+(?:this|it|this\s+finding|the\s+findings|these\s+findings|the\s+latest\s+findings|the\s+review))?[.!?]?$/,
+      /^(?:can you|could you|would you)\s+(?:please\s+)?(?:explain|walk me through)(?:\s+(?:this|it|this\s+finding|the\s+findings|these\s+findings|the\s+latest\s+findings|the\s+review))?(?:\s+for\s+me)?[.!?]?$/,
+    ].some((pattern) => pattern.test(afterAddress));
+  }
+
+  if (keywords.includes('summarize')) {
+    return [
+      /^(?:please\s+)?summarize(?:\s+(?:this|it|the\s+review|the\s+findings|the\s+latest\s+findings|this\s+pr|the\s+pr|the\s+changes))?(?:\s+for\s+me)?[.!?]?$/,
+      /^(?:can you|could you|would you)\s+(?:please\s+)?summarize(?:\s+(?:this|it|the\s+review|the\s+findings|the\s+latest\s+findings|this\s+pr|the\s+pr|the\s+changes))?(?:\s+for\s+me)?[.!?]?$/,
+    ].some((pattern) => pattern.test(afterAddress));
+  }
+
+  if (keywords.includes('rerun')) {
+    return [
+      /^(?:please\s+)?rerun(?:\s+(?:this|it|review|run|the\s+review))?[?.!]?$/,
+      /^(?:can you|could you|would you)\s+(?:please\s+)?rerun(?:\s+(?:this|it|review|run|the\s+review))?[?.!]?$/,
+    ].some((pattern) => pattern.test(afterAddress));
+  }
+
+  if (keywords.includes('suppress')) {
+    return [
+      /^(?:please\s+)?suppress(?:\s+(?:this|it|this\s+thread|this\s+comment|this\s+finding|this\s+review\s+comment\s+thread))?[.!?]?$/,
+      /^(?:can you|could you|would you)\s+(?:please\s+)?suppress(?:\s+(?:this|it|this\s+thread|this\s+comment|this\s+finding|this\s+review\s+comment\s+thread))?[.!?]?$/,
+    ].some((pattern) => pattern.test(afterAddress));
+  }
+
+  if (keywords.includes('security')) {
+    return [
+      /^(?:please\s+)?(?:(?:do\s+a\s+)?security\s+review(?:\s+of\s+(?:this|it|the\s+pr|the\s+changes))?|review(?:\s+(?:this|it|the\s+pr|the\s+changes))?(?:\s+again)?\s+for\s+security(?:\s+issues?)?)[.!?]?$/,
+      /^(?:can you|could you|would you)\s+(?:please\s+)?(?:(?:do\s+a\s+)?security\s+review(?:\s+of\s+(?:this|it|the\s+pr|the\s+changes))?|review(?:\s+(?:this|it|the\s+pr|the\s+changes))?(?:\s+again)?\s+for\s+security(?:\s+issues?)?)[.!?]?$/,
+    ].some((pattern) => pattern.test(afterAddress));
+  }
+
+  return false;
 }

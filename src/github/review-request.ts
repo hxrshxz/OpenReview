@@ -1,4 +1,5 @@
 import type { GitHubInstallationClient } from './app-client.js';
+import type { PullRequestCommentIntentName } from './command-handler.js';
 import { isRepoPathIncluded, type RepoReviewConfig, RepoConfigValidationError } from '../config/repo-config.js';
 import { loadGitHubReviewMemory } from '../review/review-memory.js';
 import { selectReviewMemoryContext } from '../review/review-memory-retrieval.js';
@@ -26,6 +27,8 @@ export interface BuildGitHubReviewRequestInput {
   readonly pullRequestNumber: number;
   readonly expectedHeadSha: string;
   readonly pathScope?: string;
+  readonly interactionIntent?: PullRequestCommentIntentName;
+  readonly triggerSource?: 'automatic' | 'command';
 }
 
 export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestInput): Promise<ReviewRequest> {
@@ -89,6 +92,14 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
         deletions: file.deletions,
       })),
       ...(effectivePolicy ? { reviewPolicy: toReviewPolicy(effectivePolicy) } : {}),
+      ...(input.interactionIntent
+        ? {
+            interactionIntent: {
+              intent: input.interactionIntent,
+              triggerSource: input.triggerSource ?? 'command',
+            },
+          }
+        : {}),
       ...(selectedMemoryContext ? { memoryContext: selectedMemoryContext } : {}),
     });
   } catch (error) {

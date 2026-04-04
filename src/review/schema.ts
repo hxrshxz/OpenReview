@@ -24,6 +24,11 @@ const reviewRequestPolicySchema = z.object({
   }).optional(),
 });
 
+const reviewInteractionIntentSchema = z.object({
+  intent: z.enum(['explain', 'summarize', 'security', 'rerun', 'suppress']),
+  triggerSource: z.enum(['automatic', 'command']),
+});
+
 const reviewMemorySourceSchema = z.object({
   path: z.string().min(1, 'Memory source path is required'),
   title: z.string().min(1, 'Memory source title is required'),
@@ -57,6 +62,7 @@ export const reviewRequestSchema = z.object({
   diff: z.string().min(1, 'Diff is required'),
   files: z.array(reviewRequestFileSchema).optional(),
   reviewPolicy: reviewRequestPolicySchema.optional(),
+  interactionIntent: reviewInteractionIntentSchema.optional(),
   memoryContext: reviewMemoryContextSchema.optional(),
 });
 
@@ -153,6 +159,13 @@ function normalizeReviewRequestPolicy(policy: z.output<typeof reviewRequestPolic
   };
 }
 
+function normalizeReviewInteractionIntent(intent: z.output<typeof reviewInteractionIntentSchema>) {
+  return {
+    intent: intent.intent,
+    triggerSource: intent.triggerSource,
+  };
+}
+
 function normalizeReviewMemoryContext(memoryContext: z.output<typeof reviewMemoryContextSchema>) {
   return {
     repository: memoryContext.repository,
@@ -231,6 +244,7 @@ export function parseReviewRequest(input: unknown): ReviewRequest {
     diff: parsed.data.diff,
     ...(parsed.data.files ? { files: parsed.data.files.map(normalizeReviewRequestFile) } : {}),
     ...(parsed.data.reviewPolicy ? { reviewPolicy: normalizeReviewRequestPolicy(parsed.data.reviewPolicy) } : {}),
+    ...(parsed.data.interactionIntent ? { interactionIntent: normalizeReviewInteractionIntent(parsed.data.interactionIntent) } : {}),
     ...(parsed.data.memoryContext ? { memoryContext: normalizeReviewMemoryContext(parsed.data.memoryContext) } : {}),
   };
 }

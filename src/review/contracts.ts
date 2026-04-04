@@ -67,6 +67,10 @@ export interface ReviewRequest {
   readonly diff: string;
   readonly files?: readonly ReviewRequestFile[];
   readonly reviewPolicy?: ReviewRequestPolicy;
+  readonly interactionIntent?: {
+    readonly intent: 'explain' | 'summarize' | 'security' | 'rerun' | 'suppress';
+    readonly triggerSource: 'automatic' | 'command';
+  };
   readonly memoryContext?: ReviewMemoryContext;
 }
 

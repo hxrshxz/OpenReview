@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 
-import { parsePullRequestCommand } from './command-handler.js';
+import { parsePullRequestCommand, parsePullRequestCommentIntent } from './command-handler.js';
 import { createReviewRunner, type ReviewRunner } from '../jobs/review-runner.js';
 import { createReviewStateStore, type ReviewStateStore } from '../storage/sqlite.js';
 import type { Env } from '../config/env.js';
@@ -21,8 +21,13 @@ export interface AcceptedWebhookRun {
   readonly reviewRunId: string;
 }
 
+export interface IgnoredWebhookRun {
+  readonly status: 'ignored';
+  readonly deliveryId: string;
+}
+
 export interface GitHubWebhookHandler {
-  handleDelivery(input: GitHubWebhookRequest): Promise<AcceptedWebhookRun>;
+  handleDelivery(input: GitHubWebhookRequest): Promise<AcceptedWebhookRun | IgnoredWebhookRun>;
 }
 
 export interface CreateGitHubWebhookHandlerOptions {
@@ -145,6 +150,13 @@ export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOp
         throw new GitHubWebhookError('UNSUPPORTED_WEBHOOK_EVENT', `Unsupported pull_request action: ${payload.action}`);
       }
 
+      if (payload.eventAction === 'issue_comment' && payload.ignored) {
+        return {
+          status: 'ignored',
+          deliveryId: input.deliveryId,
+        };
+      }
+
       const resolvedHeadSha = payload.headSha ?? await resolveHeadSha({
         installationClientFactory,
         installationId: payload.installationId,
@@ -172,6 +184,7 @@ export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOp
 
       try {
         const pathScope = payload.eventAction === 'issue_comment' ? payload.pathScope : undefined;
+        const interactionIntent = payload.eventAction === 'issue_comment' ? payload.interactionIntent : undefined;
         const scheduled = await reviewRunner.schedulePullRequestReview({
           deliveryId: input.deliveryId,
           installationId: payload.installationId,
@@ -179,6 +192,7 @@ export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOp
           pullRequestNumber: payload.pullRequestNumber,
           headSha: resolvedHeadSha,
           ...(pathScope ? { pathScope } : {}),
+          ...(interactionIntent ? { interactionIntent } : {}),
           triggerSource: payload.eventAction === 'issue_comment' ? 'command' : 'automatic',
         });
 
@@ -276,6 +290,8 @@ function parseIssueCommentPayload(body: string): {
   pullRequestNumber: number;
   headSha?: string;
   pathScope?: string;
+  interactionIntent?: 'explain' | 'summarize' | 'security' | 'rerun' | 'suppress';
+  ignored?: true;
 } {
   let payload: IssueCommentWebhookPayload;
 
@@ -303,7 +319,45 @@ function parseIssueCommentPayload(body: string): {
     throw new GitHubWebhookError('INVALID_WEBHOOK_PAYLOAD', 'Webhook payload was missing required issue_comment fields');
   }
 
-  const command = parsePullRequestCommand(commentBody);
+  const trimmedBody = commentBody.trim();
+
+  if (/^\/openreview\b/i.test(trimmedBody)) {
+    const command = parsePullRequestCommand(commentBody);
+
+    return {
+      eventAction: 'issue_comment',
+      action,
+      installationId,
+      repository,
+      pullRequestNumber,
+      ...(command.kind === 'review' && command.path ? { pathScope: command.path } : {}),
+      ...(command.kind === 'rerun' ? { interactionIntent: 'rerun' as const } : {}),
+    };
+  }
+
+  if (trimmedBody.startsWith('/')) {
+    return {
+      eventAction: 'issue_comment',
+      action,
+      installationId,
+      repository,
+      pullRequestNumber,
+      ignored: true,
+    };
+  }
+
+  const commentIntent = parsePullRequestCommentIntent(commentBody);
+
+  if (!commentIntent) {
+    return {
+      eventAction: 'issue_comment',
+      action,
+      installationId,
+      repository,
+      pullRequestNumber,
+      ignored: true,
+    };
+  }
 
   return {
     eventAction: 'issue_comment',
@@ -311,6 +365,6 @@ function parseIssueCommentPayload(body: string): {
     installationId,
     repository,
     pullRequestNumber,
-    ...(command.kind === 'review' && command.path ? { pathScope: command.path } : {}),
+    interactionIntent: commentIntent.intent,
   };
 }
