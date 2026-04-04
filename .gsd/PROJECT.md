@@ -10,7 +10,7 @@ Give solo developers and OSS maintainers a low-friction AI reviewer that can con
 
 ## Current State
 
-M001 and M002 are complete locally. OpenReview now covers the core hosted GitHub loop, local CLI parity, repeated publication lifecycle reconciliation, focused command reruns with inspectable effective scope, and repeated-flow trust diagnostics across success/partial/failure behavior. The next milestone is M003: provider breadth and deployment hardening.
+M001, M002, M003, and M004 are complete locally. OpenReview now covers the core hosted GitHub loop, local CLI parity, repeated publication lifecycle reconciliation, focused command reruns with inspectable effective scope, repeated-flow trust diagnostics, shared provider selection across the hosted runtime and CLI, multi-provider execution through OpenRouter, one OpenAI-compatible path, and a native Anthropic adapter, a compose-based self-host path with readiness/config inspection and final multi-provider deployment proof, bounded repo-memory with deterministic retrieval diagnostics, and a shared-runtime admin dashboard. All currently planned milestones are complete locally.
 
 ## Architecture / Key Patterns
 
@@ -27,7 +27,7 @@ See `.gsd/REQUIREMENTS.md` for the explicit capability contract, requirement sta
 
 ## Milestone Sequence
 
-- [ ] M001: Review Core — deliver the first deployable GitHub App + hosted review loop, local CLI review path, OpenRouter-first execution, repo config, failure visibility, and a minimal self-hostable path.
-- [ ] M002: Review Intelligence & Workflow — improve trust, comment lifecycle, repo-aware controls, and interactive PR review workflows.
-- [ ] M003: Provider Breadth & Deployment — expand provider support and harden packaging, self-hosting, and operational ergonomics.
-- [ ] M004: Product Expansion — add deeper repo memory/indexing, broader integrations, and richer product surfaces.
+- [x] M001: Review Core — deliver the first deployable GitHub App + hosted review loop, local CLI review path, OpenRouter-first execution, repo config, failure visibility, and a minimal self-hostable path.
+- [x] M002: Review Intelligence & Workflow — improve trust, comment lifecycle, repo-aware controls, and interactive PR review workflows.
+- [x] M003: Provider Breadth & Deployment — expand provider support and harden packaging, self-hosting, and operational ergonomics.
+- [x] M004: Product Expansion — add deeper repo memory/indexing, broader integrations, and richer product surfaces.

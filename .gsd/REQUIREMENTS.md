@@ -54,7 +54,7 @@ Guidelines:
 - Why it matters: BYOK is the fastest path to broad model support and matches the OpenCode-style flexibility the user wants.
 - Source: user
 - Primary owning slice: M001/S01
-- Supporting slices: M003 (provisional)
+- Supporting slices: M003/S01, M003/S02
 - Validation: mapped
 - Notes: The first version should avoid forcing OpenReview to own billing for every provider.
 
@@ -65,7 +65,7 @@ Guidelines:
 - Why it matters: Provider flexibility is part of the product identity, even if only one path is proven first.
 - Source: user
 - Primary owning slice: M001/S01
-- Supporting slices: M003 (provisional)
+- Supporting slices: M003/S01, M003/S02
 - Validation: mapped
 - Notes: OpenRouter is the first proven path; broader adapter coverage follows later.
 
@@ -120,48 +120,46 @@ Guidelines:
 - Why it matters: This keeps the project aligned with the desired open-source identity while not blocking a lower-friction managed experience.
 - Source: user
 - Primary owning slice: M001/S04
-- Supporting slices: M003 (provisional)
+- Supporting slices: M003/S03, M003/S04
 - Validation: mapped
 - Notes: M001 must prove a minimal self-hostable path; M003 hardens packaging and deployment ergonomics.
 
 ## Validated
 
-None yet. This project is at bootstrap stage; validation begins after slices ship and are verified.
-
-## Deferred
-
 ### R020 — Deep repository memory and indexing
 - Class: differentiator
-- Status: deferred
+- Status: validated
 - Description: OpenReview builds deeper repo memory, indexing, and convention learning beyond repo config and focused file context.
 - Why it matters: This can materially improve review quality and repo-specific understanding later.
 - Source: user
-- Primary owning slice: M004 (provisional)
-- Supporting slices: none
-- Validation: unmapped
-- Notes: Deferred to avoid overbuilding before the core review loop is trustworthy.
+- Primary owning slice: M004/S01
+- Supporting slices: M004/S02
+- Validation: `npm test -- tests/review/review-memory.test.ts tests/review/review-memory-retrieval.test.ts tests/integration/m004-s02-memory-usefulness.test.ts`, `npm run verify:m004-s02`
+- Notes: M004 proved a bounded review-context memory artifact plus deterministic retrieval/usefulness behavior.
 
 ### R021 — Broad native provider adapters
 - Class: integration
-- Status: deferred
+- Status: validated
 - Description: OpenReview adds broader first-party/native adapters for multiple providers beyond the OpenRouter-first path.
 - Why it matters: Multi-provider reach is part of the long-term vision and will matter for users with strong provider preferences.
 - Source: user
-- Primary owning slice: M003 (provisional)
-- Supporting slices: none
-- Validation: unmapped
-- Notes: The architecture should prepare for this, but the first proof path remains OpenRouter-first.
+- Primary owning slice: M003/S02
+- Supporting slices: M003/S01
+- Validation: `npm test -- tests/config/provider-config.test.ts tests/review/provider-factory.test.ts tests/review/anthropic-provider.test.ts tests/integration/m003-s02-anthropic-provider.test.ts`, `npm run verify:m003-s02`
+- Notes: M003/S02 proved Anthropic as the first native provider while preserving canonical review/publication behavior.
 
 ### R022 — Web dashboard and admin console
 - Class: admin/support
-- Status: deferred
+- Status: validated
 - Description: OpenReview provides a web surface for configuration, history, or administration.
 - Why it matters: This can improve discoverability and management, especially as the product grows.
 - Source: inferred
-- Primary owning slice: M004 (provisional)
-- Supporting slices: none
-- Validation: unmapped
-- Notes: Deferred because the first product loop is GitHub App + CLI, not dashboard-first.
+- Primary owning slice: M004/S03
+- Supporting slices: M004/S04
+- Validation: `npm test -- tests/integration/m004-s03-admin-dashboard.test.ts tests/integration/m004-s04-expansion-assembly.test.ts`, `npm run verify:m004-s03`, `npm run verify:m004-s04`
+- Notes: M004 added a read-only shared-runtime admin dashboard and proved it in the final assembled product loop.
+
+## Deferred
 
 ### R023 — Multi-host code review support
 - Class: integration
@@ -227,16 +225,16 @@ None yet. This project is at bootstrap stage; validation begins after slices shi
 | R001 | integration | active | M001/S01 | M001/S04 | mapped |
 | R002 | primary-user-loop | active | M001/S01 | M001/S04 | mapped |
 | R003 | primary-user-loop | active | M001/S03 | none | mapped |
-| R004 | launchability | active | M001/S01 | M003 (provisional) | mapped |
-| R005 | differentiator | active | M001/S01 | M003 (provisional) | mapped |
+| R004 | launchability | active | M001/S01 | M003/S01, M003/S02 | mapped |
+| R005 | differentiator | active | M001/S01 | M003/S01, M003/S02 | mapped |
 | R006 | primary-user-loop | active | M001/S02 | M002 (provisional) | mapped |
 | R007 | primary-user-loop | active | M001/S02 | M002 (provisional) | mapped |
 | R008 | continuity | active | M001/S02 | M002 (provisional) | mapped |
 | R009 | failure-visibility | active | M001/S04 | M002 (provisional) | mapped |
-| R010 | launchability | active | M001/S04 | M003 (provisional) | mapped |
-| R020 | differentiator | deferred | M004 (provisional) | none | unmapped |
-| R021 | integration | deferred | M003 (provisional) | none | unmapped |
-| R022 | admin/support | deferred | M004 (provisional) | none | unmapped |
+| R010 | launchability | active | M001/S04 | M003/S03, M003/S04 | mapped |
+| R020 | differentiator | validated | M004/S01 | M004/S02 | `npm run verify:m004-s02` |
+| R021 | integration | validated | M003/S02 | M003/S01 | `npm run verify:m003-s02` |
+| R022 | admin/support | validated | M004/S03 | M004/S04 | `npm run verify:m004-s04` |
 | R023 | integration | deferred | M004 (provisional) | none | unmapped |
 | R024 | differentiator | deferred | M004 (provisional) | none | unmapped |
 | R025 | primary-user-loop | deferred | M004 (provisional) | none | unmapped |
@@ -247,5 +245,5 @@ None yet. This project is at bootstrap stage; validation begins after slices shi
 
 - Active requirements: 10
 - Mapped to slices: 10
-- Validated: 0
+- Validated: 3
 - Unmapped active requirements: 0
