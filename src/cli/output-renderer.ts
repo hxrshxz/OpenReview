@@ -1,6 +1,6 @@
-import type { ReviewResult } from '../review/review-engine.js';
+import type { ReviewResult, ReviewMemoryContext } from '../review/review-engine.js';
 
-export function renderLocalReviewResult(result: ReviewResult): string {
+export function renderLocalReviewResult(result: ReviewResult, options: { memoryContext?: ReviewMemoryContext } = {}): string {
   const lines = [
     `OpenReview — ${result.outcome}`,
     '',
@@ -13,6 +13,20 @@ export function renderLocalReviewResult(result: ReviewResult): string {
     for (const finding of result.findings) {
       lines.push(`- [${finding.severity.toUpperCase()}] ${finding.path}:${finding.line} ${finding.title}`);
       lines.push(`  ${finding.body}`);
+    }
+    lines.push('');
+  }
+
+  if (options.memoryContext) {
+    lines.push('Memory:');
+    if (options.memoryContext.diagnostics?.selectionStatus) {
+      lines.push(`- selection: ${options.memoryContext.diagnostics.selectionStatus}`);
+    }
+    if (typeof options.memoryContext.diagnostics?.selectedSourceCount === 'number') {
+      lines.push(`- selectedSources: ${options.memoryContext.diagnostics.selectedSourceCount}`);
+    }
+    if (options.memoryContext.diagnostics?.reason) {
+      lines.push(`- reason: ${options.memoryContext.diagnostics.reason}`);
     }
     lines.push('');
   }
