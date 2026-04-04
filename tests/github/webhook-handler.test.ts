@@ -177,6 +177,176 @@ describe('github webhook handler slice contract', () => {
     expect(store.listWebhookDeliveries()).toEqual([]);
   });
 
+  it('records feedback-only comments without requiring head SHA resolution', async () => {
+    store = createReviewStateStore({ databasePath: ':memory:' });
+    const reviewRunner = {
+      schedulePullRequestReview: vi.fn(),
+    };
+    const installationClientFactory = {
+      createInstallationClient: vi.fn(),
+    };
+
+    const handler = createGitHubWebhookHandler({
+      webhookSecret: secret,
+      store,
+      reviewRunner,
+      installationClientFactory,
+    });
+
+    const commentPayload = JSON.stringify({
+      action: 'created',
+      installation: { id: 7 },
+      repository: { full_name: 'octo-org/openreview-fixtures' },
+      issue: {
+        number: 42,
+        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+      },
+      comment: {
+        body: '/openreview feedback helpful reason the walkthrough made the regression easy to verify',
+      },
+    });
+
+    await expect(
+      handler.handleDelivery({
+        deliveryId: 'delivery-feedback-no-head-001',
+        eventName: 'issue_comment',
+        signature: sign(commentPayload),
+        body: commentPayload,
+      }),
+    ).resolves.toEqual({
+      status: 'recorded',
+      deliveryId: 'delivery-feedback-no-head-001',
+    });
+
+    expect(installationClientFactory.createInstallationClient).not.toHaveBeenCalled();
+    expect(reviewRunner.schedulePullRequestReview).not.toHaveBeenCalled();
+    expect(store.findWebhookDelivery('delivery-feedback-no-head-001')).toEqual(
+      expect.objectContaining({
+        deliveryId: 'delivery-feedback-no-head-001',
+        status: 'recorded',
+      }),
+    );
+    expect(store.findWebhookDelivery('delivery-feedback-no-head-001')?.headSha).toBeUndefined();
+  });
+
+  it('dedupes redelivered feedback comments by delivery id instead of recording duplicate feedback rows', async () => {
+    store = createReviewStateStore({ databasePath: ':memory:' });
+    const reviewRunner = {
+      schedulePullRequestReview: vi.fn(),
+    };
+    const installationClientFactory = {
+      createInstallationClient: vi.fn(),
+    };
+    const handler = createGitHubWebhookHandler({
+      webhookSecret: secret,
+      store,
+      reviewRunner,
+      installationClientFactory,
+    });
+    const feedbackStore = store as ReviewStateStore & {
+      listReviewFeedback: (input: { repository: string; pullRequestNumber: number }) => Array<{ category: string }>;
+    };
+
+    const commentPayload = JSON.stringify({
+      action: 'created',
+      installation: { id: 7 },
+      repository: { full_name: 'octo-org/openreview-fixtures' },
+      issue: {
+        number: 42,
+        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+      },
+      comment: {
+        body: '/openreview feedback helpful reason the walkthrough made the regression easy to verify',
+      },
+    });
+
+    const first = await handler.handleDelivery({
+      deliveryId: 'delivery-feedback-dedupe-002',
+      eventName: 'issue_comment',
+      signature: sign(commentPayload),
+      body: commentPayload,
+    });
+    const second = await handler.handleDelivery({
+      deliveryId: 'delivery-feedback-dedupe-002',
+      eventName: 'issue_comment',
+      signature: sign(commentPayload),
+      body: commentPayload,
+    });
+
+    expect(first).toEqual({
+      status: 'recorded',
+      deliveryId: 'delivery-feedback-dedupe-002',
+    });
+    expect(second).toEqual(first);
+    expect(feedbackStore.listReviewFeedback({
+      repository: 'octo-org/openreview-fixtures',
+      pullRequestNumber: 42,
+    })).toHaveLength(1);
+  });
+
+  it('does not persist a feedback-only delivery as recorded until the feedback write succeeds, allowing redelivery retry after failure', async () => {
+    store = createReviewStateStore({ databasePath: ':memory:' });
+    const reviewRunner = {
+      schedulePullRequestReview: vi.fn(),
+    };
+    const installationClientFactory = {
+      createInstallationClient: vi.fn(),
+    };
+    const recordFeedbackDelivery = vi.spyOn(store, 'recordFeedbackDelivery')
+      .mockImplementationOnce(() => {
+        throw new Error('sqlite feedback insert failed');
+      });
+    const handler = createGitHubWebhookHandler({
+      webhookSecret: secret,
+      store,
+      reviewRunner,
+      installationClientFactory,
+    });
+    const commentPayload = JSON.stringify({
+      action: 'created',
+      installation: { id: 7 },
+      repository: { full_name: 'octo-org/openreview-fixtures' },
+      issue: {
+        number: 42,
+        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+      },
+      comment: {
+        body: '/openreview feedback helpful reason retry should still work after a write failure',
+      },
+    });
+
+    await expect(
+      handler.handleDelivery({
+        deliveryId: 'delivery-feedback-retry-003',
+        eventName: 'issue_comment',
+        signature: sign(commentPayload),
+        body: commentPayload,
+      }),
+    ).rejects.toThrow('sqlite feedback insert failed');
+
+    expect(store.findWebhookDelivery('delivery-feedback-retry-003')).toBeNull();
+
+    await expect(
+      handler.handleDelivery({
+        deliveryId: 'delivery-feedback-retry-003',
+        eventName: 'issue_comment',
+        signature: sign(commentPayload),
+        body: commentPayload,
+      }),
+    ).resolves.toEqual({
+      status: 'recorded',
+      deliveryId: 'delivery-feedback-retry-003',
+    });
+
+    expect(recordFeedbackDelivery).toHaveBeenCalledTimes(2);
+    expect(store.findWebhookDelivery('delivery-feedback-retry-003')).toEqual(
+      expect.objectContaining({
+        deliveryId: 'delivery-feedback-retry-003',
+        status: 'recorded',
+      }),
+    );
+  });
+
   it('ignores ordinary discussion comments that mention review keywords without clearly directing the bot', async () => {
     store = createReviewStateStore({ databasePath: ':memory:' });
     const reviewRunner = {
