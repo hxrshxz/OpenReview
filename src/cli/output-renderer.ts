@@ -37,6 +37,12 @@ export function renderLocalReviewResult(result: ReviewResult, options: { memoryC
       if (finding.reproductionSteps) {
         lines.push(`  Repro: ${finding.reproductionSteps}`);
       }
+      if (finding.owaspCategory) {
+        lines.push(`  OWASP: ${finding.owaspCategory}`);
+      }
+      if (finding.cweId) {
+        lines.push(`  CWE: ${finding.cweId}`);
+      }
     }
     lines.push('');
   }

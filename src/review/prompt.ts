@@ -1,4 +1,4 @@
-import type { ReviewPrompt, ReviewRequest } from './contracts.js';
+import type { RepoIndexNode, ReviewPrompt, ReviewRequest } from './contracts.js';
 import { extractPathsFromDiff } from './path-normalizer.js';
 
 export const REVIEW_OUTPUT_CONTRACT = `Return exactly one JSON object with this shape:
@@ -17,7 +17,9 @@ export const REVIEW_OUTPUT_CONTRACT = `Return exactly one JSON object with this 
       "body": "string",
       "confidence": "low" | "medium" | "high" (optional),
       "suggestion": "string" (optional),
-      "reproductionSteps": "string" (optional)
+      "reproductionSteps": "string" (optional),
+      "owaspCategory": "string" (optional),
+      "cweId": "string" (optional)
     }
   ]
 }
@@ -27,6 +29,10 @@ Severity tiers:
 - medium: Correctness concern that could cause issues under certain conditions.
 - low: Minor issue with limited impact.
 - nit: Style or readability observation (only include when the finding is genuinely useful).
+When a finding relates to a security vulnerability, include:
+- owaspCategory: the relevant OWASP Top 10 2021 category (e.g., "A01:2021-Broken Access Control", "A03:2021-Injection")
+- cweId: the specific CWE identifier (e.g., "CWE-79", "CWE-89", "CWE-502")
+Only include these for genuine security concerns, not code quality or style issues.
 Rules:
 - Only report concrete bugs, correctness issues, security issues, regressions, or operational risks.
 - Ignore style, formatting, naming, praise, and speculative nits.
@@ -38,6 +44,20 @@ Rules:
 - Use "success" when you found at least one actionable issue.
 - Use "neutral" when no actionable issues are present, and return an empty findings array.
 - Never return markdown fences, prose before/after the JSON, or the "failure" outcome.`;
+
+function renderIndexNodes(nodes: readonly RepoIndexNode[], depth: number = 0): string {
+  const indent = '  '.repeat(depth);
+  return nodes
+    .map((node) => {
+      const summary = node.summary ? ` — ${node.summary}` : '';
+      const line = `${indent}- [${node.type}] ${node.path}${summary}`;
+      if (node.children && node.children.length > 0) {
+        return `${line}\n${renderIndexNodes(node.children, depth + 1)}`;
+      }
+      return line;
+    })
+    .join('\n');
+}
 
 export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
   const fileSummary = request.files && request.files.length > 0
@@ -88,10 +108,36 @@ export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
       ].filter((line): line is string => line !== null).join('\n')
     : 'No repo memory context was provided.';
 
+  const codebaseContextSection = request.codebaseContext && request.codebaseContext.relevantNodes.length > 0
+    ? [
+        '## Codebase Context',
+        '',
+        `Index status: ${request.codebaseContext.indexStatus}`,
+        'Relevant repository structure and summaries:',
+        '',
+        renderIndexNodes(request.codebaseContext.relevantNodes),
+      ].join('\n')
+    : null;
+
   const diffPaths = [...extractPathsFromDiff(request.diff)];
   const diffPathsSection = diffPaths.length > 0
     ? `Changed file paths (use EXACTLY these strings in finding.path, verbatim):\n${diffPaths.join('\n')}`
     : 'Changed file paths: (none parsed from diff)';
+
+  const securityModeGuidance = request.reviewPolicy?.security?.mode === 'security'
+    ? `## Security Review Mode
+
+You are in security review mode. Pay special attention to:
+- OWASP Top 10 2021 categories
+- Common CWE patterns
+- Secret/credential exposure
+- Injection vulnerabilities (SQL, XSS, command)
+- Authentication and authorization flaws
+- Insecure deserialization
+- Broken access control
+
+For every security-related finding, you MUST include owaspCategory and cweId.`
+    : null;
 
   return {
     responseSchema: REVIEW_OUTPUT_CONTRACT,
@@ -101,6 +147,7 @@ export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
       'Follow any repo-specific instructions, bounded repo memory, and path constraints when deciding what to review.',
       'Calibrate severity carefully. Most style and naming issues should NOT be reported. Use \'nit\' only for genuinely useful observations.',
       REVIEW_OUTPUT_CONTRACT,
+      ...(securityModeGuidance ? [securityModeGuidance] : []),
     ].join('\n\n'),
     user: [
       `Repository: ${request.repository}`,
@@ -114,6 +161,7 @@ export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
       feedbackSummary,
       'Repo Memory:',
       memorySummary,
+      ...(codebaseContextSection ? [codebaseContextSection] : []),
       'Changed Files:',
       fileSummary,
       diffPathsSection,

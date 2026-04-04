@@ -399,7 +399,14 @@ function renderFindingsSection(result: ReviewResult): string {
 
   return [
     '### Findings',
-    ...sorted.map((finding) => `- **${finding.severity.toUpperCase()}** ${finding.path}:${finding.line} — ${finding.title}\n  ${finding.body}`),
+    ...sorted.map((finding) => {
+      const lines = [`- **${finding.severity.toUpperCase()}** ${finding.path}:${finding.line} — ${finding.title}\n  ${finding.body}`];
+      const securityParts = [finding.owaspCategory, finding.cweId].filter(Boolean);
+      if (securityParts.length > 0) {
+        lines.push(`  🔒 ${securityParts.join(' | ')}`);
+      }
+      return lines.join('\n');
+    }),
   ].join('\n');
 }
 
