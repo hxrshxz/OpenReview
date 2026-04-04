@@ -30,7 +30,7 @@ export interface CreateGitHubWebhookHandlerOptions {
   readonly store?: ReviewStateStore;
   readonly reviewRunner?: ReviewRunner;
   readonly installationClientFactory?: GitHubInstallationClientFactory;
-  readonly env?: Pick<Env, 'DATABASE_PATH' | 'GITHUB_WEBHOOK_SECRET' | 'GITHUB_APP_ID' | 'GITHUB_APP_PRIVATE_KEY'>;
+  readonly env?: Pick<Env, 'DATABASE_PATH' | 'GITHUB_WEBHOOK_SECRET' | 'GITHUB_APP_ID' | 'GITHUB_APP_PRIVATE_KEY' | 'GITHUB_API_BASE_URL'>;
 }
 
 export class GitHubWebhookError extends Error {
@@ -77,6 +77,7 @@ export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOp
         env: {
           GITHUB_APP_ID: options.env.GITHUB_APP_ID,
           GITHUB_APP_PRIVATE_KEY: options.env.GITHUB_APP_PRIVATE_KEY,
+          GITHUB_API_BASE_URL: options.env.GITHUB_API_BASE_URL,
         },
       })
     : null);

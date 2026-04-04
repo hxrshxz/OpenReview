@@ -1,5 +1,7 @@
 import type { GitHubInstallationClient } from './app-client.js';
 import { isRepoPathIncluded, type RepoReviewConfig, RepoConfigValidationError } from '../config/repo-config.js';
+import { loadGitHubReviewMemory } from '../review/review-memory.js';
+import { selectReviewMemoryContext } from '../review/review-memory-retrieval.js';
 import { parseReviewRequest, ReviewSchemaError } from '../review/schema.js';
 import type { ReviewRequest } from '../review/review-engine.js';
 import { loadRepoReviewConfig } from './repo-config.js';
@@ -28,7 +30,7 @@ export interface BuildGitHubReviewRequestInput {
 
 export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestInput): Promise<ReviewRequest> {
   try {
-    const [pullRequest, files, diff, repoConfig] = await Promise.all([
+    const [pullRequest, files, diff, repoConfig, memoryContext] = await Promise.all([
       input.client.getPullRequest({
         repository: input.repository,
         pullRequestNumber: input.pullRequestNumber,
@@ -46,6 +48,11 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
         repository: input.repository,
         ref: input.expectedHeadSha,
       }),
+      loadGitHubReviewMemory({
+        client: input.client,
+        repository: input.repository,
+        headSha: input.expectedHeadSha,
+      }),
     ]);
 
     if (pullRequest.headSha !== input.expectedHeadSha) {
@@ -59,6 +66,15 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
     const filteredFiles = files.filter((file) => isRepoPathIncluded(file.path, effectivePolicy));
     const maxFiles = effectivePolicy?.limits?.maxFiles ?? MAX_CHANGED_FILES;
     const maxDiffLines = effectivePolicy?.limits?.maxDiffLines ?? MAX_DIFF_LINES;
+    const truncatedDiff = truncateDiff(diff.slice(0, MAX_DIFF_CHARACTERS), maxDiffLines);
+    const selectedMemoryContext = memoryContext
+      ? selectReviewMemoryContext({
+          memoryContext,
+          activeHeadSha: pullRequest.headSha,
+          files: filteredFiles,
+          diff: truncatedDiff,
+        })
+      : undefined;
 
     return parseReviewRequest({
       repository: input.repository,
@@ -66,13 +82,14 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
       headSha: pullRequest.headSha,
       title: pullRequest.title,
       body: pullRequest.body,
-      diff: truncateDiff(diff.slice(0, MAX_DIFF_CHARACTERS), maxDiffLines),
+      diff: truncatedDiff,
       files: filteredFiles.slice(0, maxFiles).map((file) => ({
         path: file.path,
         additions: file.additions,
         deletions: file.deletions,
       })),
       ...(effectivePolicy ? { reviewPolicy: toReviewPolicy(effectivePolicy) } : {}),
+      ...(selectedMemoryContext ? { memoryContext: selectedMemoryContext } : {}),
     });
   } catch (error) {
     if (error instanceof GitHubReviewRequestError) {

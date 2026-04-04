@@ -44,7 +44,7 @@ export interface GitHubPublisherClientFactory {
 }
 
 export interface CreateGitHubPublisherClientFactoryOptions {
-  readonly env: Pick<Env, 'GITHUB_APP_ID' | 'GITHUB_APP_PRIVATE_KEY'>;
+  readonly env: Pick<Env, 'GITHUB_APP_ID' | 'GITHUB_APP_PRIVATE_KEY' | 'GITHUB_API_BASE_URL'>;
 }
 
 export interface GitHubPublisher {
@@ -63,10 +63,11 @@ export function createGitHubPublisherClientFactory(
   return {
     createInstallationClient(installationId) {
       const octokit = new Octokit({
+        baseUrl: options.env.GITHUB_API_BASE_URL,
         authStrategy: createAppAuth,
         auth: {
           appId: options.env.GITHUB_APP_ID,
-          privateKey: options.env.GITHUB_APP_PRIVATE_KEY,
+          privateKey: normalizePrivateKey(options.env.GITHUB_APP_PRIVATE_KEY),
           installationId,
         },
       });
@@ -483,4 +484,8 @@ function splitRepository(repository: string): { owner: string; repo: string } {
   }
 
   return { owner, repo };
+}
+
+function normalizePrivateKey(value: string): string {
+  return value.includes('\\n') ? value.replace(/\\n/g, '\n') : value;
 }
