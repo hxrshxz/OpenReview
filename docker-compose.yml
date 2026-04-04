@@ -1,9 +1,24 @@
 services:
   openreview:
     build: .
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
-      - "3000:3000"
+      - "${OPENREVIEW_PORT:-3000}:3000"
     env_file:
-      - .env
+      - ${OPENREVIEW_ENV_FILE:-.env}
     volumes:
-      - ./data:/app/data
+      - ${OPENREVIEW_DATA_DIR:-./data}:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/readyz').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
