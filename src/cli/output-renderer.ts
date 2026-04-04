@@ -32,7 +32,7 @@ export function renderLocalReviewResult(result: ReviewResult, options: { memoryC
     lines.push('Findings:');
     const sorted = [...result.findings].sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
     for (const finding of sorted) {
-      lines.push(`- [${finding.severity.toUpperCase()}] ${finding.path}:${finding.line} ${finding.title}`);
+      lines.push(`- [${finding.severity.toUpperCase()}] ${finding.path}:${finding.line} — ${finding.title}`);
       lines.push(`  ${finding.body}`);
       if (finding.reproductionSteps) {
         lines.push(`  Repro: ${finding.reproductionSteps}`);

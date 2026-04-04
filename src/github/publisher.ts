@@ -341,10 +341,22 @@ async function upsertStickyComment(
   })).id;
 }
 
+function severityBadge(severity: string): string {
+  const colors: Record<string, string> = {
+    critical: 'b31a1a',
+    high: 'db6d28',
+    medium: 'dbab09',
+    low: '1a7f37',
+    nit: '656d76',
+  };
+  const color = colors[severity.toLowerCase()] ?? '656d76';
+  return `![${severity.toLowerCase()}](https://img.shields.io/badge/-${severity.toUpperCase()}-${color}?style=flat-square)`;
+}
+
 function createInProgressOutput(run: ReviewRunRecord): { title: string; summary: string; text: string } {
   return {
-    title: 'OpenReview is analyzing this pull request',
-    summary: `Review run ${run.id} is collecting context and generating review output.`,
+    title: 'OpenReview — Analyzing...',
+    summary: 'Review is in progress — collecting context and generating feedback.',
     text: `Repository: ${run.repository}\nPull Request: #${run.pullRequestNumber}\nHead SHA: ${run.headSha}`,
   };
 }
@@ -354,12 +366,14 @@ function createCompletedOutput(
   status: 'success' | 'partial' | 'failed',
   inlineDiagnosticsMessage?: string,
 ): { title: string; summary: string; text: string } {
+  const titles: Record<string, string> = {
+    success: 'OpenReview — Review Complete',
+    partial: 'OpenReview — Completed with Warnings',
+    failed: 'OpenReview — Review Failed',
+  };
+
   return {
-    title: status === 'failed'
-      ? 'OpenReview could not complete successfully'
-      : status === 'partial'
-        ? 'OpenReview completed with degraded output'
-        : 'OpenReview completed successfully',
+    title: titles[status] ?? 'OpenReview',
     summary: result.summary,
     text: renderFindingsAndDiagnostics(result, inlineDiagnosticsMessage),
   };
@@ -371,57 +385,84 @@ function createSummaryComment(
   status: 'success' | 'partial' | 'failed',
   inlineDiagnosticsMessage?: string,
 ): string {
-  const statusLabel = status === 'success' ? 'success' : status === 'partial' ? 'partial' : 'failure';
+  const alertTypes: Record<string, string> = {
+    success: 'NOTE',
+    partial: 'WARNING',
+    failed: 'CAUTION',
+  };
+  const statusMessages: Record<string, string> = {
+    success: 'Review completed successfully',
+    partial: 'Review completed with warnings',
+    failed: 'Review could not complete',
+  };
 
-  return [
+  const sections = [
     SUMMARY_MARKER,
-    `## OpenReview — ${statusLabel}`,
+    '## Summary by OpenReview',
     '',
-    `Run: \`${run.id}\``,
-    `Head SHA: \`${run.headSha}\``,
+    `> [!${alertTypes[status]}]`,
+    `> ${statusMessages[status]}`,
     '',
     result.summary,
+  ];
+
+  const optionalSections = renderOptionalSummarySections(result);
+  if (optionalSections) {
+    sections.push('', '---', '', optionalSections);
+  }
+
+  const findingsSection = renderFindingsSection(result);
+  sections.push('', '---', '', findingsSection);
+
+  const diagnosticsSection = renderDiagnosticsSection(result, inlineDiagnosticsMessage, run);
+  if (diagnosticsSection) {
+    sections.push('', diagnosticsSection);
+  }
+
+  sections.push(
     '',
-    renderOptionalSummarySections(result),
+    '---',
     '',
-    renderFindingsSection(result),
-    '',
-    renderDiagnosticsSection(result, inlineDiagnosticsMessage),
-  ].join('\n');
+    '<sub>Powered by <b>OpenReview</b> — automated AI code review</sub>',
+  );
+
+  return sections.join('\n');
 }
 
 function renderFindingsSection(result: ReviewResult): string {
   if (result.findings.length === 0) {
-    return 'No actionable findings were reported.';
+    return '### Findings\n\nNo actionable findings were reported.';
   }
 
   const sorted = [...result.findings].sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
 
-  return [
-    '### Findings',
-    ...sorted.map((finding) => {
-      const lines = [`- **${finding.severity.toUpperCase()}** ${finding.path}:${finding.line} — ${finding.title}\n  ${finding.body}`];
-      const securityParts = [finding.owaspCategory, finding.cweId].filter(Boolean);
-      if (securityParts.length > 0) {
-        lines.push(`  🔒 ${securityParts.join(' | ')}`);
-      }
-      return lines.join('\n');
-    }),
-  ].join('\n');
+  const blocks = sorted.map((finding) => {
+    const lines = [
+      `${severityBadge(finding.severity)} \`${finding.path}:${finding.line}\` — **${finding.title}**`,
+      finding.body,
+    ];
+    const securityParts = [finding.owaspCategory, finding.cweId].filter(Boolean);
+    if (securityParts.length > 0) {
+      lines.push(securityParts.map((p) => `\`${p}\``).join(' · '));
+    }
+    return lines.join('\n');
+  });
+
+  return ['### Findings', '', blocks.join('\n\n---\n\n')].join('\n');
 }
 
 function renderOptionalSummarySections(result: ReviewResult): string {
   const lines: string[] = [];
 
   if (result.walkthroughSummary) {
-    lines.push('### Walkthrough Summary', result.walkthroughSummary);
+    lines.push('### Walkthrough', '', result.walkthroughSummary);
   }
 
   if (result.riskSummary) {
     if (lines.length > 0) {
       lines.push('');
     }
-    lines.push('### Risk Summary', result.riskSummary);
+    lines.push('### Risk Assessment', '', result.riskSummary);
   }
 
   if (result.prComplexity) {
@@ -430,56 +471,89 @@ function renderOptionalSummarySections(result: ReviewResult): string {
     }
     lines.push(
       '### PR Complexity',
-      `Files: ${result.prComplexity.fileCount} | +${result.prComplexity.totalAdditions} / -${result.prComplexity.totalDeletions} | Concerns: ${result.prComplexity.concernCount}`,
-      result.prComplexity.verdict,
+      '',
+      '| Metric | Value |',
+      '|--------|-------|',
+      `| Files changed | **${result.prComplexity.fileCount}** |`,
+      `| Lines | **+${result.prComplexity.totalAdditions}** / **-${result.prComplexity.totalDeletions}** |`,
+      `| Concerns | **${result.prComplexity.concernCount}** |`,
+      '',
+      `> ${result.prComplexity.verdict}`,
     );
   }
 
   return lines.join('\n');
 }
 
-function renderDiagnosticsSection(result: ReviewResult, inlineDiagnosticsMessage?: string): string {
+function renderDiagnosticsSection(
+  result: ReviewResult,
+  inlineDiagnosticsMessage?: string,
+  run?: ReviewRunRecord,
+): string {
   const diagnostics = result.diagnostics;
 
-  if (!diagnostics && !inlineDiagnosticsMessage) {
-    return 'Diagnostics: none';
+  if (!diagnostics && !inlineDiagnosticsMessage && !run) {
+    return '';
   }
 
-  const lines = ['### Diagnostics'];
+  const rows: string[] = [];
+
+  if (run) {
+    rows.push(`| Run | \`${run.id}\` |`);
+    rows.push(`| Head SHA | \`${run.headSha}\` |`);
+  }
 
   if (diagnostics?.provider) {
-    lines.push(`- provider: ${diagnostics.provider}`);
+    rows.push(`| Provider | \`${diagnostics.provider}\` |`);
   }
 
   if (diagnostics?.model) {
-    lines.push(`- model: ${diagnostics.model}`);
-  }
-
-  if (diagnostics?.errorCode) {
-    lines.push(`- errorCode: ${diagnostics.errorCode}`);
-  }
-
-  if (diagnostics?.message) {
-    lines.push(`- message: ${diagnostics.message}`);
-  }
-
-  if (diagnostics?.warnings && diagnostics.warnings.length > 0) {
-    lines.push(`- warnings: ${diagnostics.warnings.join('; ')}`);
+    rows.push(`| Model | \`${diagnostics.model}\` |`);
   }
 
   if (typeof diagnostics?.latencyMs === 'number') {
-    lines.push(`- latencyMs: ${diagnostics.latencyMs}`);
+    rows.push(`| Latency | \`${diagnostics.latencyMs}ms\` |`);
+  }
+
+  if (diagnostics?.errorCode) {
+    rows.push(`| Error | \`${diagnostics.errorCode}\` |`);
+  }
+
+  if (diagnostics?.message) {
+    rows.push(`| Message | ${diagnostics.message} |`);
+  }
+
+  if (diagnostics?.warnings && diagnostics.warnings.length > 0) {
+    rows.push(`| Warnings | ${diagnostics.warnings.join('; ')} |`);
   }
 
   if (inlineDiagnosticsMessage) {
-    lines.push(`- inlinePublication: ${inlineDiagnosticsMessage}`);
+    rows.push(`| Inline | ${inlineDiagnosticsMessage} |`);
   }
 
-  return lines.join('\n');
+  if (rows.length === 0) {
+    return '';
+  }
+
+  return [
+    '<details>',
+    '<summary>Diagnostics</summary>',
+    '',
+    '| Key | Value |',
+    '|-----|-------|',
+    ...rows,
+    '',
+    '</details>',
+  ].join('\n');
 }
 
 function renderFindingsAndDiagnostics(result: ReviewResult, inlineDiagnosticsMessage?: string): string {
-  return [renderFindingsSection(result), '', renderDiagnosticsSection(result, inlineDiagnosticsMessage)].join('\n');
+  const parts = [renderFindingsSection(result)];
+  const diag = renderDiagnosticsSection(result, inlineDiagnosticsMessage);
+  if (diag) {
+    parts.push('', diag);
+  }
+  return parts.join('\n');
 }
 
 function determinePublicationState(result: ReviewResult, hasInlineDegradation = false): {

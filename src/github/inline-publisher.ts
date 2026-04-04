@@ -96,12 +96,37 @@ export function createInlineFindingPublisher(options: {
   };
 }
 
+function severityBadge(severity: string): string {
+  const colors: Record<string, string> = {
+    critical: 'b31a1a',
+    high: 'db6d28',
+    medium: 'dbab09',
+    low: '1a7f37',
+    nit: '656d76',
+  };
+  const color = colors[severity.toLowerCase()] ?? '656d76';
+  return `![${severity.toLowerCase()}](https://img.shields.io/badge/-${severity.toUpperCase()}-${color}?style=flat-square)`;
+}
+
+function categoryBadge(finding: { owaspCategory?: string; cweId?: string }): string {
+  if (finding.owaspCategory || finding.cweId) {
+    return ' ![security](https://img.shields.io/badge/-Security-6f42c1?style=flat-square)';
+  }
+  return '';
+}
+
 function renderInlineFindingBody(finding: ReviewResult['findings'][number]): string {
-  const lines = [`**${finding.severity.toUpperCase()}** ${finding.title}`, '', finding.body];
+  const lines = [
+    `${severityBadge(finding.severity)}${categoryBadge(finding)}`,
+    '',
+    `**${finding.title}**`,
+    '',
+    finding.body,
+  ];
 
   if (finding.owaspCategory || finding.cweId) {
-    const cweTag = finding.cweId ? ` (${finding.cweId})` : '';
-    lines.push('', `🔒 **Security:** ${finding.owaspCategory ?? ''}${cweTag}`.trim());
+    const parts = [finding.owaspCategory, finding.cweId].filter(Boolean).map((p) => `\`${p}\``);
+    lines.push('', parts.join(' · '));
   }
 
   if (finding.confidence === 'high' && finding.suggestion) {
