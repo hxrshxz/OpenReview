@@ -98,6 +98,12 @@ export interface ReviewRequest {
     readonly triggerSource: 'automatic' | 'command';
   };
   readonly memoryContext?: ReviewMemoryContext;
+  readonly codebaseContext?: {
+    readonly repository: string;
+    readonly headSha: string;
+    readonly relevantNodes: readonly RepoIndexNode[];
+    readonly indexStatus: 'ready' | 'stale' | 'missing';
+  };
 }
 
 export interface ReviewFinding {
@@ -109,6 +115,49 @@ export interface ReviewFinding {
   readonly confidence?: 'low' | 'medium' | 'high';
   readonly suggestion?: string;
   readonly reproductionSteps?: string;
+  readonly owaspCategory?: string;
+  readonly cweId?: string;
+}
+
+export interface RepoIndexRecord {
+  readonly repository: string;
+  readonly headSha: string;
+  readonly treeJson: string;
+  readonly nodeCount: number;
+  readonly status: 'building' | 'ready' | 'failed';
+  readonly errorMessage?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface RepoIndexNode {
+  readonly path: string;
+  readonly type: 'directory' | 'file' | 'symbol';
+  readonly summary?: string;
+  readonly children?: readonly RepoIndexNode[];
+}
+
+export interface SecurityFinding extends ReviewFinding {
+  readonly owaspCategory: string;
+  readonly cweId: string;
+}
+
+export interface SecretDetectionResult {
+  readonly path: string;
+  readonly line: number;
+  readonly ruleId: string;
+  readonly description: string;
+  readonly severity: ReviewSeverity;
+}
+
+export interface DependencyVulnerability {
+  readonly packageName: string;
+  readonly currentVersion: string;
+  readonly advisoryId: string;
+  readonly severity: ReviewSeverity;
+  readonly title: string;
+  readonly fixedVersion?: string;
+  readonly ecosystemFile: string;
 }
 
 export interface ReviewUsage {

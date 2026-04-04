@@ -70,6 +70,27 @@ const reviewMemoryContextSchema = z.object({
   }).optional(),
 });
 
+const repoIndexNodeBaseSchema = z.object({
+  path: z.string().min(1, 'Index node path is required'),
+  type: z.enum(['directory', 'file', 'symbol']),
+  summary: z.string().min(1).optional(),
+});
+
+type RepoIndexNodeInput = z.input<typeof repoIndexNodeBaseSchema> & {
+  children?: RepoIndexNodeInput[] | undefined;
+};
+
+const repoIndexNodeSchema: z.ZodType<RepoIndexNodeInput> = repoIndexNodeBaseSchema.extend({
+  children: z.lazy(() => z.array(repoIndexNodeSchema)).optional(),
+});
+
+const codebaseContextSchema = z.object({
+  repository: z.string().min(1, 'Codebase context repository is required'),
+  headSha: z.string().min(1, 'Codebase context head SHA is required'),
+  relevantNodes: z.array(repoIndexNodeSchema),
+  indexStatus: z.enum(['ready', 'stale', 'missing']),
+});
+
 export const reviewRequestSchema = z.object({
   repository: z.string().min(1, 'Repository is required'),
   pullRequestNumber: z.number().int().positive('Pull request number must be positive'),
@@ -82,6 +103,7 @@ export const reviewRequestSchema = z.object({
   feedbackContext: reviewFeedbackContextSchema.optional(),
   interactionIntent: reviewInteractionIntentSchema.optional(),
   memoryContext: reviewMemoryContextSchema.optional(),
+  codebaseContext: codebaseContextSchema.optional(),
 });
 
 export const reviewFindingSchema = z.object({
@@ -93,6 +115,8 @@ export const reviewFindingSchema = z.object({
   confidence: z.enum(['low', 'medium', 'high']).optional(),
   suggestion: z.string().min(1, 'Finding suggestion must not be empty').optional(),
   reproductionSteps: z.string().min(1, 'Finding reproduction steps must not be empty').optional(),
+  owaspCategory: z.string().min(1, 'Finding OWASP category must not be empty').optional(),
+  cweId: z.string().min(1, 'Finding CWE ID must not be empty').optional(),
 });
 
 export const reviewUsageSchema = z.object({
@@ -271,6 +295,24 @@ function normalizeReviewDiagnostics(diagnostics: z.output<typeof reviewDiagnosti
   };
 }
 
+function normalizeRepoIndexNode(node: RepoIndexNodeInput): { path: string; type: 'directory' | 'file' | 'symbol'; summary?: string; children?: { path: string; type: 'directory' | 'file' | 'symbol'; summary?: string }[] } {
+  return {
+    path: node.path,
+    type: node.type,
+    ...(node.summary ? { summary: node.summary } : {}),
+    ...(node.children ? { children: node.children.map(normalizeRepoIndexNode) } : {}),
+  };
+}
+
+function normalizeCodebaseContext(context: z.output<typeof codebaseContextSchema>) {
+  return {
+    repository: context.repository,
+    headSha: context.headSha,
+    relevantNodes: context.relevantNodes.map(normalizeRepoIndexNode),
+    indexStatus: context.indexStatus,
+  };
+}
+
 export function parseReviewRequest(input: unknown): ReviewRequest {
   const parsed = reviewRequestSchema.safeParse(input);
 
@@ -294,6 +336,7 @@ export function parseReviewRequest(input: unknown): ReviewRequest {
     ...(parsed.data.feedbackContext ? { feedbackContext: normalizeReviewFeedbackContext(parsed.data.feedbackContext) } : {}),
     ...(parsed.data.interactionIntent ? { interactionIntent: normalizeReviewInteractionIntent(parsed.data.interactionIntent) } : {}),
     ...(parsed.data.memoryContext ? { memoryContext: normalizeReviewMemoryContext(parsed.data.memoryContext) } : {}),
+    ...(parsed.data.codebaseContext ? { codebaseContext: normalizeCodebaseContext(parsed.data.codebaseContext) } : {}),
   };
 }
 
@@ -321,6 +364,8 @@ export function parseReviewResult(input: unknown): ReviewResult {
       ...(finding.confidence ? { confidence: finding.confidence } : {}),
       ...(finding.suggestion ? { suggestion: finding.suggestion } : {}),
       ...(finding.reproductionSteps ? { reproductionSteps: finding.reproductionSteps } : {}),
+      ...(finding.owaspCategory ? { owaspCategory: finding.owaspCategory } : {}),
+      ...(finding.cweId ? { cweId: finding.cweId } : {}),
     })),
     outcome: parsed.data.outcome,
     ...(parsed.data.prComplexity ? { prComplexity: parsed.data.prComplexity } : {}),
