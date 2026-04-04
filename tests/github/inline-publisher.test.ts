@@ -118,4 +118,74 @@ describe('inline publisher contracts', () => {
     });
     expect(client.createReviewComment).not.toHaveBeenCalled();
   });
+
+  it('renders GitHub suggestion blocks only for mapped high-confidence findings', async () => {
+    const client = {
+      createReviewComment: vi.fn()
+        .mockResolvedValueOnce({ id: 'review_comment_1' })
+        .mockResolvedValueOnce({ id: 'review_comment_2' }),
+    };
+    const publisher = createInlineFindingPublisher({ client });
+
+    await publisher.publish({
+      repository: 'octo-org/openreview-fixtures',
+      pullRequestNumber: 42,
+      headSha: 'abc123def456',
+      reviewRequest: {
+        repository: 'octo-org/openreview-fixtures',
+        pullRequestNumber: 42,
+        headSha: 'abc123def456',
+        title: 'Tighten webhook signature verification',
+        body: 'Adds stricter signature checks before scheduling reviews.',
+        diff: [
+          'diff --git a/src/github/webhook-handler.ts b/src/github/webhook-handler.ts',
+          '--- a/src/github/webhook-handler.ts',
+          '+++ b/src/github/webhook-handler.ts',
+          '@@ -24,3 +24,5 @@',
+          ' const verified = verify(signature);',
+          '+const accepted = verifySignature(signature, rawBody);',
+          '+return accepted;',
+          '+auditAccepted(signature);',
+          ' }',
+        ].join('\n'),
+      },
+      reviewResult: {
+        outcome: 'success',
+        summary: 'Found two issues in the webhook path.',
+        findings: [
+          {
+            path: 'src/github/webhook-handler.ts',
+            line: 25,
+            severity: 'high',
+            title: 'Signature validation can be bypassed',
+            body: 'The raw body must be part of the signature verification input.',
+            confidence: 'high',
+            suggestion: 'const accepted = verifySignature(signature, rawBody);',
+          },
+          {
+            path: 'src/github/webhook-handler.ts',
+            line: 27,
+            severity: 'medium',
+            title: 'Audit event is missing structured context',
+            body: 'Keep the recommendation descriptive when confidence is not high.',
+            confidence: 'medium',
+            suggestion: 'auditAccepted({ signature, accepted });',
+          },
+        ],
+      } as any,
+    });
+
+    expect(client.createReviewComment).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        body: expect.stringContaining('```suggestion\nconst accepted = verifySignature(signature, rawBody);\n```'),
+      }),
+    );
+    expect(client.createReviewComment).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        body: expect.not.stringContaining('```suggestion'),
+      }),
+    );
+  });
 });

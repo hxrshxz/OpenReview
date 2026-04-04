@@ -301,4 +301,51 @@ describe('github publisher contracts', () => {
     expect(client.createIssueComment.mock.calls[0]?.[0].body).toContain('PROVIDER_RESPONSE_INVALID');
     expect(client.createIssueComment.mock.calls[0]?.[0].body).not.toContain('or-test-secret');
   });
+
+  it('renders optional walkthrough and risk summaries in the sticky PR summary comment', async () => {
+    store = createReviewStateStore({ databasePath: ':memory:' });
+    const client = createPublisherClient();
+    const publisher = createGitHubPublisher({
+      store,
+      clientFactory: {
+        createInstallationClient: vi.fn().mockReturnValue(client),
+      },
+    });
+
+    const run = seedRun(store, {
+      deliveryId: 'delivery-opened-005',
+      headSha: 'abc123def456',
+      runId: 'run_opened_005',
+    });
+    store.updateReviewRunResult(run.id, {
+      phase: 'reviewed',
+      status: 'completed',
+      reviewResult: {
+        outcome: 'success',
+        summary: 'Found one high-risk issue in the webhook path.',
+        walkthroughSummary: 'The handler trusts the signature before confirming the raw payload match.',
+        riskSummary: 'An attacker can replay or tamper with webhook input if the raw payload is not bound.',
+        findings: [
+          {
+            path: 'src/github/webhook-handler.ts',
+            line: 27,
+            severity: 'high',
+            title: 'Signature validation can be bypassed',
+            body: 'The raw body must be part of the signature verification input.',
+          },
+        ],
+      } as any,
+    });
+
+    await publisher.publishReviewRun(run.id);
+
+    expect(client.createIssueComment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: expect.stringContaining('### Walkthrough Summary\nThe handler trusts the signature before confirming the raw payload match.'),
+      }),
+    );
+    expect(client.createIssueComment.mock.calls[0]?.[0].body).toContain(
+      '### Risk Summary\nAn attacker can replay or tamper with webhook input if the raw payload is not bound.',
+    );
+  });
 });

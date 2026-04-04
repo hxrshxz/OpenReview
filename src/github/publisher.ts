@@ -379,6 +379,8 @@ function createSummaryComment(
     '',
     result.summary,
     '',
+    renderOptionalSummarySections(result),
+    '',
     renderFindingsSection(result),
     '',
     renderDiagnosticsSection(result, inlineDiagnosticsMessage),
@@ -394,6 +396,23 @@ function renderFindingsSection(result: ReviewResult): string {
     '### Findings',
     ...result.findings.map((finding) => `- **${finding.severity.toUpperCase()}** ${finding.path}:${finding.line} — ${finding.title}\n  ${finding.body}`),
   ].join('\n');
+}
+
+function renderOptionalSummarySections(result: ReviewResult): string {
+  const lines: string[] = [];
+
+  if (result.walkthroughSummary) {
+    lines.push('### Walkthrough Summary', result.walkthroughSummary);
+  }
+
+  if (result.riskSummary) {
+    if (lines.length > 0) {
+      lines.push('');
+    }
+    lines.push('### Risk Summary', result.riskSummary);
+  }
+
+  return lines.join('\n');
 }
 
 function renderDiagnosticsSection(result: ReviewResult, inlineDiagnosticsMessage?: string): string {
