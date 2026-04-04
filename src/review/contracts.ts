@@ -20,6 +20,9 @@ export interface ReviewRequestFile {
 
 export interface ReviewRequestPolicy {
   readonly instructions?: string;
+  readonly security?: {
+    readonly mode?: 'standard' | 'security';
+  };
   readonly paths?: {
     readonly include?: readonly string[];
     readonly exclude?: readonly string[];
@@ -80,6 +83,8 @@ export interface ReviewFinding {
   readonly severity: ReviewSeverity;
   readonly title: string;
   readonly body: string;
+  readonly confidence?: 'low' | 'medium' | 'high';
+  readonly suggestion?: string;
 }
 
 export interface ReviewUsage {
@@ -100,6 +105,8 @@ export interface ReviewDiagnostics {
 
 export interface ReviewResult {
   readonly summary: string;
+  readonly walkthroughSummary?: string;
+  readonly riskSummary?: string;
   readonly findings: readonly ReviewFinding[];
   readonly outcome: ReviewOutcome;
   readonly diagnostics?: ReviewDiagnostics;

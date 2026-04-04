@@ -127,6 +127,7 @@ function truncateDiff(diff: string, maxLines: number): string {
 function toReviewPolicy(config: RepoReviewConfig) {
   return {
     ...(config.instructions ? { instructions: config.instructions } : {}),
+    ...(config.security ? { security: config.security } : {}),
     ...(config.paths ? { paths: config.paths } : {}),
     ...(config.triggers ? { triggers: config.triggers } : {}),
     ...(config.limits ? { limits: config.limits } : {}),
@@ -140,6 +141,7 @@ function mergePathScope(config: RepoReviewConfig | undefined, pathScope: string 
 
   return {
     ...(config?.instructions ? { instructions: config.instructions } : {}),
+    ...(config?.security ? { security: config.security } : {}),
     paths: {
       ...(pathScope ? { include: [pathScope] } : config?.paths?.include ? { include: config.paths.include } : {}),
       ...(config?.paths?.exclude ? { exclude: config.paths.exclude } : {}),

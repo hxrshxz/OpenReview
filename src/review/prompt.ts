@@ -5,13 +5,17 @@ export const REVIEW_OUTPUT_CONTRACT = `Return exactly one JSON object with this 
 {
   "outcome": "success" | "neutral",
   "summary": "string",
+  "walkthroughSummary": "string (optional)",
+  "riskSummary": "string (optional)",
   "findings": [
     {
       "path": "string",
       "line": 123,
       "severity": "low" | "medium" | "high",
       "title": "string",
-      "body": "string"
+      "body": "string",
+      "confidence": "low" | "medium" | "high" (optional),
+      "suggestion": "string" (optional)
     }
   ]
 }
@@ -19,6 +23,8 @@ Rules:
 - Only report concrete bugs, correctness issues, security issues, regressions, or operational risks.
 - Ignore style, formatting, naming, praise, and speculative nits.
 - Every finding must be grounded in the supplied diff or pull request context.
+- Only include suggestion when you can express a concrete replacement for the changed line(s).
+- Only use high confidence for findings that are directly supported by the changed code and context.
 - Use "success" when you found at least one actionable issue.
 - Use "neutral" when no actionable issues are present, and return an empty findings array.
 - Never return markdown fences, prose before/after the JSON, or the "failure" outcome.`;
@@ -40,6 +46,7 @@ export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
   const reviewPolicySummary = request.reviewPolicy
     ? [
         request.reviewPolicy.instructions ? `Instructions: ${request.reviewPolicy.instructions}` : 'Instructions: (none)',
+        request.reviewPolicy.security?.mode ? `Security mode: ${request.reviewPolicy.security.mode}` : 'Security mode: standard',
         request.reviewPolicy.paths?.include ? `Included paths: ${request.reviewPolicy.paths.include.join(', ')}` : 'Included paths: (all)',
         request.reviewPolicy.paths?.exclude ? `Excluded paths: ${request.reviewPolicy.paths.exclude.join(', ')}` : 'Excluded paths: (none)',
         request.reviewPolicy.limits?.maxFiles ? `Max files: ${request.reviewPolicy.limits.maxFiles}` : null,

@@ -2,6 +2,9 @@ import { z } from 'zod';
 
 const repoReviewConfigSchema = z.object({
   instructions: z.string().min(1).optional(),
+  security: z.object({
+    mode: z.enum(['standard', 'security']).optional(),
+  }).optional(),
   paths: z.object({
     include: z.array(z.string().min(1)).optional(),
     exclude: z.array(z.string().min(1)).optional(),
@@ -18,6 +21,9 @@ const repoReviewConfigSchema = z.object({
 
 export interface RepoReviewConfig {
   readonly instructions?: string;
+  readonly security?: {
+    readonly mode?: 'standard' | 'security';
+  };
   readonly paths?: {
     readonly include?: readonly string[];
     readonly exclude?: readonly string[];
@@ -57,6 +63,7 @@ export function parseRepoReviewConfig(input: unknown): RepoReviewConfig {
 
   return {
     ...(parsed.data.instructions ? { instructions: parsed.data.instructions } : {}),
+    ...(parsed.data.security?.mode ? { security: { mode: parsed.data.security.mode } } : {}),
     ...(parsed.data.paths
       ? {
           paths: {

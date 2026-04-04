@@ -10,6 +10,9 @@ const reviewRequestFileSchema = z.object({
 
 const reviewRequestPolicySchema = z.object({
   instructions: z.string().min(1).optional(),
+  security: z.object({
+    mode: z.enum(['standard', 'security']).optional(),
+  }).optional(),
   paths: z.object({
     include: z.array(z.string().min(1)).optional(),
     exclude: z.array(z.string().min(1)).optional(),
@@ -72,6 +75,8 @@ export const reviewFindingSchema = z.object({
   severity: z.enum(reviewSeverities),
   title: z.string().min(1, 'Finding title is required'),
   body: z.string().min(1, 'Finding body is required'),
+  confidence: z.enum(['low', 'medium', 'high']).optional(),
+  suggestion: z.string().min(1, 'Finding suggestion must not be empty').optional(),
 });
 
 export const reviewUsageSchema = z.object({
@@ -92,6 +97,8 @@ export const reviewDiagnosticsSchema = z.object({
 
 export const reviewResultSchema = z.object({
   summary: z.string().min(1, 'Summary is required'),
+  walkthroughSummary: z.string().min(1, 'Walkthrough summary must not be empty').optional(),
+  riskSummary: z.string().min(1, 'Risk summary must not be empty').optional(),
   findings: z.array(reviewFindingSchema),
   outcome: z.enum(reviewOutcomes),
   diagnostics: reviewDiagnosticsSchema.optional(),
@@ -132,6 +139,7 @@ function normalizeReviewRequestFile(file: z.output<typeof reviewRequestFileSchem
 function normalizeReviewRequestPolicy(policy: z.output<typeof reviewRequestPolicySchema>) {
   return {
     ...(policy.instructions ? { instructions: policy.instructions } : {}),
+    ...(policy.security?.mode ? { security: { mode: policy.security.mode } } : {}),
     ...(policy.paths
       ? {
           paths: {
@@ -262,7 +270,17 @@ export function parseReviewResult(input: unknown): ReviewResult {
 
   return {
     summary: parsed.data.summary,
-    findings: parsed.data.findings,
+    ...(parsed.data.walkthroughSummary ? { walkthroughSummary: parsed.data.walkthroughSummary } : {}),
+    ...(parsed.data.riskSummary ? { riskSummary: parsed.data.riskSummary } : {}),
+    findings: parsed.data.findings.map((finding) => ({
+      path: finding.path,
+      line: finding.line,
+      severity: finding.severity,
+      title: finding.title,
+      body: finding.body,
+      ...(finding.confidence ? { confidence: finding.confidence } : {}),
+      ...(finding.suggestion ? { suggestion: finding.suggestion } : {}),
+    })),
     outcome: parsed.data.outcome,
     ...(parsed.data.diagnostics ? { diagnostics: normalizeReviewDiagnostics(parsed.data.diagnostics) } : {}),
   };

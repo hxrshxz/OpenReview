@@ -8,6 +8,18 @@ export function renderLocalReviewResult(result: ReviewResult, options: { memoryC
     '',
   ];
 
+  if (result.walkthroughSummary) {
+    lines.push('Walkthrough Summary:');
+    lines.push(result.walkthroughSummary);
+    lines.push('');
+  }
+
+  if (result.riskSummary) {
+    lines.push('Risk Summary:');
+    lines.push(result.riskSummary);
+    lines.push('');
+  }
+
   if (result.findings.length > 0) {
     lines.push('Findings:');
     for (const finding of result.findings) {

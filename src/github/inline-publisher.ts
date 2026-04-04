@@ -60,7 +60,7 @@ export function createInlineFindingPublisher(options: {
           path: mapped.path,
           line: mapped.line,
           side: mapped.side,
-          body: `**${finding.severity.toUpperCase()}** ${finding.title}\n\n${finding.body}`,
+          body: renderInlineFindingBody(finding),
         });
 
         inlineComments.push({
@@ -89,4 +89,14 @@ export function createInlineFindingPublisher(options: {
       };
     },
   };
+}
+
+function renderInlineFindingBody(finding: ReviewResult['findings'][number]): string {
+  const lines = [`**${finding.severity.toUpperCase()}** ${finding.title}`, '', finding.body];
+
+  if (finding.confidence === 'high' && finding.suggestion) {
+    lines.push('', '```suggestion', finding.suggestion, '```');
+  }
+
+  return lines.join('\n');
 }
