@@ -7,10 +7,12 @@ import type { GitHubWebhookHandler } from '../github/webhook-handler.js';
 export interface BuildAppOptions {
   env: Env;
   githubWebhookHandler?: GitHubWebhookHandler;
+  readinessCheck?: () => Promise<unknown> | unknown;
   registerRoutes?: (app: FastifyInstance) => Promise<void> | void;
+  runtimeConfigSnapshot?: () => unknown;
 }
 
-export async function buildApp({ env, githubWebhookHandler, registerRoutes }: BuildAppOptions): Promise<FastifyInstance> {
+export async function buildApp({ env, githubWebhookHandler, readinessCheck, registerRoutes, runtimeConfigSnapshot }: BuildAppOptions): Promise<FastifyInstance> {
   const app = Fastify({
     logger: false,
     disableRequestLogging: env.NODE_ENV === 'test',
@@ -28,6 +30,18 @@ export async function buildApp({ env, githubWebhookHandler, registerRoutes }: Bu
     service: 'openreview',
     environment: env.NODE_ENV,
   }));
+
+  if (readinessCheck) {
+    app.get('/readyz', async (_request, reply) => {
+      const readiness = await readinessCheck();
+      const ready = isReadyPayload(readiness);
+      return reply.code(ready ? 200 : 503).send(readiness);
+    });
+  }
+
+  if (runtimeConfigSnapshot) {
+    app.get('/configz', async () => runtimeConfigSnapshot());
+  }
 
   if (githubWebhookHandler) {
     app.post('/webhooks/github', async (request, reply) => {
@@ -51,4 +65,8 @@ export async function buildApp({ env, githubWebhookHandler, registerRoutes }: Bu
   }
 
   return app;
+}
+
+function isReadyPayload(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && 'status' in value && (value as { status?: unknown }).status === 'ready';
 }
