@@ -16,6 +16,7 @@ const repoReviewConfigSchema = z.object({
   limits: z.object({
     maxFiles: z.number().int().positive().optional(),
     maxDiffLines: z.number().int().positive().optional(),
+    maxComments: z.number().int().positive().optional(),
   }).optional(),
 });
 
@@ -35,6 +36,7 @@ export interface RepoReviewConfig {
   readonly limits?: {
     readonly maxFiles?: number;
     readonly maxDiffLines?: number;
+    readonly maxComments?: number;
   };
 }
 
@@ -86,6 +88,9 @@ export function parseRepoReviewConfig(input: unknown): RepoReviewConfig {
             ...(typeof parsed.data.limits.maxFiles === 'number' ? { maxFiles: parsed.data.limits.maxFiles } : {}),
             ...(typeof parsed.data.limits.maxDiffLines === 'number'
               ? { maxDiffLines: parsed.data.limits.maxDiffLines }
+              : {}),
+            ...(typeof parsed.data.limits.maxComments === 'number'
+              ? { maxComments: parsed.data.limits.maxComments }
               : {}),
           },
         }

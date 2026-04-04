@@ -3,6 +3,7 @@ import { Octokit } from '@octokit/rest';
 
 import type { Env } from '../config/env.js';
 import { createInlineFindingPublisher } from './inline-publisher.js';
+import { severityRank } from '../review/review-engine.js';
 import type { ReviewResult } from '../review/review-engine.js';
 import type { ReviewPublicationRecord, ReviewRunRecord, ReviewStateStore } from '../storage/sqlite.js';
 
@@ -138,6 +139,7 @@ export function createGitHubPublisher(options: CreateGitHubPublisherOptions): Gi
       }
 
       const inlinePublisherClient = client.createReviewComment ? { createReviewComment: client.createReviewComment.bind(client) } : null;
+      const maxComments = run.reviewRequest?.reviewPolicy?.limits?.maxComments;
       const inlinePublication = run.reviewRequest && inlinePublisherClient && result.findings.length > 0
         ? await createInlineFindingPublisher({ client: inlinePublisherClient }).publish({
             repository: run.repository,
@@ -145,6 +147,7 @@ export function createGitHubPublisher(options: CreateGitHubPublisherOptions): Gi
             headSha: run.headSha,
             reviewRequest: run.reviewRequest,
             reviewResult: result,
+            ...(maxComments ? { maxComments } : {}),
           })
         : null;
       const publicationState = determinePublicationState(result, inlinePublication?.status === 'partial');
@@ -392,9 +395,11 @@ function renderFindingsSection(result: ReviewResult): string {
     return 'No actionable findings were reported.';
   }
 
+  const sorted = [...result.findings].sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
+
   return [
     '### Findings',
-    ...result.findings.map((finding) => `- **${finding.severity.toUpperCase()}** ${finding.path}:${finding.line} — ${finding.title}\n  ${finding.body}`),
+    ...sorted.map((finding) => `- **${finding.severity.toUpperCase()}** ${finding.path}:${finding.line} — ${finding.title}\n  ${finding.body}`),
   ].join('\n');
 }
 
@@ -410,6 +415,17 @@ function renderOptionalSummarySections(result: ReviewResult): string {
       lines.push('');
     }
     lines.push('### Risk Summary', result.riskSummary);
+  }
+
+  if (result.prComplexity) {
+    if (lines.length > 0) {
+      lines.push('');
+    }
+    lines.push(
+      '### PR Complexity',
+      `Files: ${result.prComplexity.fileCount} | +${result.prComplexity.totalAdditions} / -${result.prComplexity.totalDeletions} | Concerns: ${result.prComplexity.concernCount}`,
+      result.prComplexity.verdict,
+    );
   }
 
   return lines.join('\n');
