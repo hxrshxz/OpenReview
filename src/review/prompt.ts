@@ -1,4 +1,5 @@
 import type { ReviewPrompt, ReviewRequest } from './contracts.js';
+import { extractPathsFromDiff } from './path-normalizer.js';
 
 export const REVIEW_OUTPUT_CONTRACT = `Return exactly one JSON object with this shape:
 {
@@ -46,12 +47,29 @@ export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
       ].filter((line): line is string => line !== null).join('\n')
     : 'No repo-specific review policy was provided.';
 
+  const memorySummary = request.memoryContext
+    ? [
+        request.memoryContext.summary,
+        request.memoryContext.diagnostics?.selectionStatus
+          ? `Selection: ${request.memoryContext.diagnostics.selectionStatus}${request.memoryContext.diagnostics.reason ? ` — ${request.memoryContext.diagnostics.reason}` : ''}`
+          : null,
+        ...((request.memoryContext.selectedSources && request.memoryContext.selectedSources.length > 0
+          ? request.memoryContext.selectedSources
+          : request.memoryContext.sources).map((source) => `- ${source.title} (${source.path}): ${source.excerpt}`)),
+      ].filter((line): line is string => line !== null).join('\n')
+    : 'No repo memory context was provided.';
+
+  const diffPaths = [...extractPathsFromDiff(request.diff)];
+  const diffPathsSection = diffPaths.length > 0
+    ? `Changed file paths (use EXACTLY these strings in finding.path, verbatim):\n${diffPaths.join('\n')}`
+    : 'Changed file paths: (none parsed from diff)';
+
   return {
     responseSchema: REVIEW_OUTPUT_CONTRACT,
     system: [
       'You are OpenReview, a senior code reviewer focused on high-signal bug and risk detection.',
       'Review the provided pull request context and only surface actionable issues that could break correctness, security, reliability, or maintainability.',
-      'Follow any repo-specific instructions and path constraints when deciding what to review.',
+      'Follow any repo-specific instructions, bounded repo memory, and path constraints when deciding what to review.',
       REVIEW_OUTPUT_CONTRACT,
     ].join('\n\n'),
     user: [
@@ -62,8 +80,11 @@ export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
       `Body: ${request.body.trim() === '' ? '(empty)' : request.body}`,
       'Repo Review Policy:',
       reviewPolicySummary,
+      'Repo Memory:',
+      memorySummary,
       'Changed Files:',
       fileSummary,
+      diffPathsSection,
       'Unified Diff:',
       request.diff,
     ].join('\n\n'),
