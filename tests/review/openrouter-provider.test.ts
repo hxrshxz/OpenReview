@@ -192,7 +192,8 @@ describe('openrouter provider contracts', () => {
     const provider = createOpenRouterProvider({
       env: {
         OPENROUTER_API_KEY: '',
-        OPENROUTER_MODEL: env.OPENROUTER_MODEL,
+        ...(env.OPENROUTER_MODEL ? { OPENROUTER_MODEL: env.OPENROUTER_MODEL } : {}),
+        OPENROUTER_BASE_URL: env.OPENROUTER_BASE_URL,
       },
       fetch: fetchMock,
       timeoutMs: 500,
