@@ -1,0 +1,214 @@
+import type { Env } from '../config/env.js';
+import {
+  REVIEW_DEGRADED_SUMMARY,
+  REVIEW_FAILURE_SUMMARY,
+  type ReviewDiagnostics,
+  type ReviewProvider,
+  type ReviewProviderInput,
+  type ReviewResult,
+  type ReviewUsage,
+} from './contracts.js';
+import {
+  extractTextContent,
+  stripMarkdownFence,
+  toAnthropicUsage,
+  withDiagnostics,
+  withProviderDefaults,
+} from './provider-helpers.js';
+import { parseReviewResult } from './schema.js';
+
+const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_MAX_RETRIES = 1;
+const DEFAULT_MAX_TOKENS = 1024;
+
+interface AnthropicResponse {
+  readonly content?: ReadonlyArray<{
+    readonly type?: string;
+    readonly text?: string;
+  }>;
+  readonly usage?: {
+    readonly input_tokens?: number;
+    readonly output_tokens?: number;
+  };
+}
+
+export interface AnthropicProviderOptions {
+  readonly env: Pick<Env, 'ANTHROPIC_API_KEY' | 'ANTHROPIC_MODEL' | 'ANTHROPIC_BASE_URL' | 'ANTHROPIC_VERSION'> | {
+    readonly ANTHROPIC_API_KEY?: string;
+    readonly ANTHROPIC_MODEL?: string;
+    readonly ANTHROPIC_BASE_URL?: string;
+    readonly ANTHROPIC_VERSION?: string;
+  };
+  readonly fetch?: typeof fetch;
+  readonly timeoutMs?: number;
+  readonly maxRetries?: number;
+  readonly maxTokens?: number;
+}
+
+export function createAnthropicProvider(options: AnthropicProviderOptions): ReviewProvider {
+  return new AnthropicReviewProvider(options);
+}
+
+class AnthropicReviewProvider implements ReviewProvider {
+  readonly name = 'anthropic';
+  readonly model: string;
+
+  private readonly apiKey: string | undefined;
+  private readonly apiUrl: string | undefined;
+  private readonly anthropicVersion: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
+  private readonly maxRetries: number;
+  private readonly maxTokens: number;
+
+  constructor(options: AnthropicProviderOptions) {
+    this.apiKey = options.env.ANTHROPIC_API_KEY?.trim();
+    this.model = options.env.ANTHROPIC_MODEL?.trim() || 'anthropic/unspecified';
+    this.apiUrl = options.env.ANTHROPIC_BASE_URL?.trim()
+      ? `${options.env.ANTHROPIC_BASE_URL.trim().replace(/\/$/, '')}/v1/messages`
+      : undefined;
+    this.anthropicVersion = options.env.ANTHROPIC_VERSION?.trim() || '2023-06-01';
+    this.fetchImpl = options.fetch ?? fetch;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+    this.maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
+  }
+
+  async review({ prompt }: ReviewProviderInput): Promise<ReviewResult> {
+    const configIssue = this.getConfigIssue();
+
+    if (configIssue) {
+      return this.createFailureResult({
+        errorCode: 'PROVIDER_CONFIG_INVALID',
+        message: 'Anthropic configuration is invalid',
+        warnings: [configIssue],
+      });
+    }
+
+    let lastError: unknown;
+
+    for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
+      const startedAt = Date.now();
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
+
+      try {
+        const response = await this.fetchImpl(this.apiUrl!, {
+          method: 'POST',
+          headers: {
+            'x-api-key': this.apiKey!,
+            'anthropic-version': this.anthropicVersion,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: this.model,
+            max_tokens: this.maxTokens,
+            system: prompt.system,
+            messages: [
+              {
+                role: 'user',
+                content: prompt.user,
+              },
+            ],
+          }),
+          signal: controller.signal,
+        });
+
+        clearTimeout(timeoutId);
+
+        const latencyMs = Date.now() - startedAt;
+
+        if (!response.ok) {
+          if (attempt < this.maxRetries && response.status >= 500) {
+            continue;
+          }
+
+          return this.createFailureResult({
+            latencyMs,
+            errorCode: 'PROVIDER_REQUEST_FAILED',
+            message: 'Provider request failed',
+            warnings: [`Anthropic returned HTTP ${response.status}`],
+          });
+        }
+
+        const payload = (await response.json()) as AnthropicResponse;
+        const usage = toAnthropicUsage(payload.usage);
+        const textBlocks = (payload.content ?? []).filter((block) => block.type === 'text');
+        const content = extractTextContent(textBlocks.map((block) => block.text ?? ''));
+
+        if (!content) {
+          return this.createMalformedOutputResult({ latencyMs, usage });
+        }
+
+        try {
+          const parsed = parseReviewResult(JSON.parse(stripMarkdownFence(content)));
+          const providerDiagnostics: ReviewDiagnostics = {
+            provider: this.name,
+            model: this.model,
+            latencyMs,
+            ...(usage ? { usage } : {}),
+          };
+
+          return withDiagnostics(parsed, providerDiagnostics);
+        } catch {
+          return this.createMalformedOutputResult({ latencyMs, usage });
+        }
+      } catch (error) {
+        clearTimeout(timeoutId);
+        lastError = error;
+
+        if (attempt < this.maxRetries) {
+          continue;
+        }
+      }
+    }
+
+    void lastError;
+
+    return this.createFailureResult({
+      errorCode: 'PROVIDER_REQUEST_FAILED',
+      message: 'Provider request failed',
+      warnings: ['Anthropic request did not complete successfully'],
+    });
+  }
+
+  private getConfigIssue(): string | null {
+    if (!this.apiKey) {
+      return 'Missing ANTHROPIC_API_KEY';
+    }
+
+    if (!this.apiUrl) {
+      return 'Missing ANTHROPIC_BASE_URL';
+    }
+
+    return null;
+  }
+
+  private createFailureResult(diagnostics: ReviewDiagnostics): ReviewResult {
+    return {
+      outcome: 'failure',
+      summary: REVIEW_FAILURE_SUMMARY,
+      findings: [],
+      diagnostics: withProviderDefaults(diagnostics, this.name, this.model),
+    };
+  }
+
+  private createMalformedOutputResult({ latencyMs, usage }: { latencyMs: number; usage: ReviewUsage | undefined }): ReviewResult {
+    return {
+      outcome: 'neutral',
+      summary: REVIEW_DEGRADED_SUMMARY,
+      findings: [],
+      diagnostics: withProviderDefaults(
+        {
+          latencyMs,
+          ...(usage ? { usage } : {}),
+          errorCode: 'PROVIDER_RESPONSE_INVALID',
+          message: 'Provider returned malformed review output',
+          warnings: ['Anthropic response was not valid ReviewResult JSON'],
+        },
+        this.name,
+        this.model,
+      ),
+    };
+  }
+}
