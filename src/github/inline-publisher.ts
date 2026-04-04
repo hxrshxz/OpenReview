@@ -1,4 +1,5 @@
 import { mapFindingToDiff } from './diff-mapper.js';
+import { severityRank } from '../review/review-engine.js';
 import type { ReviewRequest, ReviewResult } from '../review/review-engine.js';
 
 export interface GitHubInlinePublisherClient {
@@ -19,6 +20,7 @@ export interface InlineFindingPublicationInput {
   readonly headSha: string;
   readonly reviewRequest: ReviewRequest;
   readonly reviewResult: ReviewResult;
+  readonly maxComments?: number;
 }
 
 export interface InlineFindingPublisher {
@@ -41,7 +43,10 @@ export function createInlineFindingPublisher(options: {
       const inlineComments: Array<{ commentId: string; path: string; line: number }> = [];
       const unmappedFindings: Array<{ path: string; line: number; title: string }> = [];
 
-      for (const finding of input.reviewResult.findings) {
+      const sorted = [...input.reviewResult.findings].sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
+      const budgeted = input.maxComments ? sorted.slice(0, input.maxComments) : sorted;
+
+      for (const finding of budgeted) {
         const mapped = mapFindingToDiff(input.reviewRequest, finding);
 
         if (!mapped) {
@@ -96,6 +101,10 @@ function renderInlineFindingBody(finding: ReviewResult['findings'][number]): str
 
   if (finding.confidence === 'high' && finding.suggestion) {
     lines.push('', '```suggestion', finding.suggestion, '```');
+  }
+
+  if (finding.reproductionSteps) {
+    lines.push('', '**Reproduction Steps:**', finding.reproductionSteps);
   }
 
   return lines.join('\n');

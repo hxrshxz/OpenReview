@@ -1,8 +1,16 @@
 export const reviewOutcomes = ['success', 'neutral', 'failure'] as const;
 export type ReviewOutcome = (typeof reviewOutcomes)[number];
 
-export const reviewSeverities = ['low', 'medium', 'high'] as const;
+export const reviewSeverities = ['critical', 'high', 'medium', 'low', 'nit'] as const;
 export type ReviewSeverity = (typeof reviewSeverities)[number];
+
+export const severityRank: Record<ReviewSeverity, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+  nit: 4,
+};
 
 export const reviewErrorCodes = [
   'REVIEW_REQUEST_INVALID',
@@ -34,6 +42,7 @@ export interface ReviewRequestPolicy {
   readonly limits?: {
     readonly maxFiles?: number;
     readonly maxDiffLines?: number;
+    readonly maxComments?: number;
   };
 }
 
@@ -99,6 +108,7 @@ export interface ReviewFinding {
   readonly body: string;
   readonly confidence?: 'low' | 'medium' | 'high';
   readonly suggestion?: string;
+  readonly reproductionSteps?: string;
 }
 
 export interface ReviewUsage {
@@ -117,10 +127,19 @@ export interface ReviewDiagnostics {
   readonly message?: string;
 }
 
+export interface PrComplexity {
+  readonly fileCount: number;
+  readonly totalAdditions: number;
+  readonly totalDeletions: number;
+  readonly concernCount: number;
+  readonly verdict: string;
+}
+
 export interface ReviewResult {
   readonly summary: string;
   readonly walkthroughSummary?: string;
   readonly riskSummary?: string;
+  readonly prComplexity?: PrComplexity;
   readonly findings: readonly ReviewFinding[];
   readonly outcome: ReviewOutcome;
   readonly diagnostics?: ReviewDiagnostics;

@@ -1,4 +1,5 @@
 import type { ReviewResult, ReviewMemoryContext } from '../review/review-engine.js';
+import { severityRank } from '../review/review-engine.js';
 
 export function renderLocalReviewResult(result: ReviewResult, options: { memoryContext?: ReviewMemoryContext } = {}): string {
   const lines = [
@@ -20,11 +21,22 @@ export function renderLocalReviewResult(result: ReviewResult, options: { memoryC
     lines.push('');
   }
 
+  if (result.prComplexity) {
+    lines.push('PR Complexity:');
+    lines.push(`  Files: ${result.prComplexity.fileCount} | +${result.prComplexity.totalAdditions} / -${result.prComplexity.totalDeletions} | Concerns: ${result.prComplexity.concernCount}`);
+    lines.push(`  ${result.prComplexity.verdict}`);
+    lines.push('');
+  }
+
   if (result.findings.length > 0) {
     lines.push('Findings:');
-    for (const finding of result.findings) {
+    const sorted = [...result.findings].sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
+    for (const finding of sorted) {
       lines.push(`- [${finding.severity.toUpperCase()}] ${finding.path}:${finding.line} ${finding.title}`);
       lines.push(`  ${finding.body}`);
+      if (finding.reproductionSteps) {
+        lines.push(`  Repro: ${finding.reproductionSteps}`);
+      }
     }
     lines.push('');
   }

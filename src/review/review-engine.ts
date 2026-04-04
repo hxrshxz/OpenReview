@@ -12,6 +12,7 @@ import { extractPathsFromDiff, normalizeFindingPaths } from './path-normalizer.j
 import { parseReviewRequest, parseReviewResult, ReviewSchemaError } from './schema.js';
 
 export type {
+  PrComplexity,
   ReviewDiagnostics,
   ReviewEngine,
   ReviewFinding,
@@ -24,6 +25,8 @@ export type {
   ReviewResult,
   ReviewUsage,
 } from './contracts.js';
+
+export { severityRank } from './contracts.js';
 
 export function createReviewEngine(provider: ReviewProvider): ReviewEngine {
   return {
@@ -137,3 +140,5 @@ function mergeDiagnostics(base: ReviewDiagnostics | undefined, extra: ReviewDiag
 
   return Object.keys(merged).length === 0 ? undefined : merged;
 }
+
+export { createConsensusReviewEngine, type ConsensusReviewEngineOptions } from './consensus-engine.js';
