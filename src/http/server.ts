@@ -12,10 +12,12 @@ import {
 import { createGitHubWebhookHandler } from '../github/webhook-handler.js';
 import { createReviewRunner, type ReviewRunner } from '../jobs/review-runner.js';
 import { createLogger, type Logger } from '../observability/logger.js';
-import { createOpenRouterProvider } from '../review/openrouter-provider.js';
+import { createReviewProviderFromEnv } from '../review/provider-factory.js';
 import { createReviewEngine, type ReviewEngine } from '../review/review-engine.js';
 import { createReviewStateStore, type ReviewStateStore } from '../storage/sqlite.js';
+import { registerAdminDashboardRoutes } from './admin-dashboard.js';
 import { buildApp } from './app.js';
+import { buildAdminOverviewSnapshot, getRuntimeReadiness, summarizeRuntimeConfig } from './runtime-inspection.js';
 
 export interface BuildServerRuntimeOptions {
   readonly env?: Env;
@@ -44,15 +46,17 @@ export async function buildServerRuntime(options: BuildServerRuntimeOptions = {}
     env: {
       GITHUB_APP_ID: env.GITHUB_APP_ID,
       GITHUB_APP_PRIVATE_KEY: env.GITHUB_APP_PRIVATE_KEY,
+      GITHUB_API_BASE_URL: env.GITHUB_API_BASE_URL,
     },
   });
   const publisherClientFactory = options.publisherClientFactory ?? createGitHubPublisherClientFactory({
     env: {
       GITHUB_APP_ID: env.GITHUB_APP_ID,
       GITHUB_APP_PRIVATE_KEY: env.GITHUB_APP_PRIVATE_KEY,
+      GITHUB_API_BASE_URL: env.GITHUB_API_BASE_URL,
     },
   });
-  const reviewEngine = options.reviewEngine ?? createReviewEngine(createOpenRouterProvider({ env }));
+  const reviewEngine = options.reviewEngine ?? createReviewEngine(createReviewProviderFromEnv({ env }));
   const logger = options.logger ?? createLogger();
   const publisher = createGitHubPublisher({
     store,
@@ -124,6 +128,11 @@ export async function buildServerRuntime(options: BuildServerRuntimeOptions = {}
   const app = await buildApp({
     env,
     githubWebhookHandler: webhookHandler,
+    readinessCheck: () => getRuntimeReadiness(env, store),
+    runtimeConfigSnapshot: () => summarizeRuntimeConfig(env),
+    registerRoutes: (appInstance) => registerAdminDashboardRoutes(appInstance, {
+      getOverview: () => buildAdminOverviewSnapshot(env, store),
+    }),
   });
 
   return {

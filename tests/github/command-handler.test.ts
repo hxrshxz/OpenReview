@@ -13,6 +13,7 @@ describe('pull request command contracts', () => {
     expect(parsePullRequestCommand('/openreview review path src/github/**')).toEqual({
       kind: 'review',
       path: 'src/github/**',
+      precedence: 'command',
     });
   });
 

@@ -1,0 +1,109 @@
+import type { ReviewDiagnostics, ReviewResult, ReviewUsage } from './contracts.js';
+
+export function extractTextContent(content: unknown): string | null {
+  if (typeof content === 'string' && content.trim() !== '') {
+    return content;
+  }
+
+  if (!Array.isArray(content)) {
+    return null;
+  }
+
+  const text = content
+    .map((part) => {
+      if (typeof part === 'string') {
+        return part;
+      }
+
+      if (isRecord(part) && typeof part.text === 'string') {
+        return part.text;
+      }
+
+      return '';
+    })
+    .join('')
+    .trim();
+
+  return text === '' ? null : text;
+}
+
+export function stripMarkdownFence(value: string): string {
+  return value.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
+}
+
+export function toOpenAICompatibleUsage(usage: {
+  readonly prompt_tokens?: number;
+  readonly completion_tokens?: number;
+  readonly total_tokens?: number;
+} | undefined): ReviewUsage | undefined {
+  if (!usage) {
+    return undefined;
+  }
+
+  const mapped: ReviewUsage = {
+    ...(typeof usage.prompt_tokens === 'number' ? { promptTokens: usage.prompt_tokens } : {}),
+    ...(typeof usage.completion_tokens === 'number' ? { completionTokens: usage.completion_tokens } : {}),
+    ...(typeof usage.total_tokens === 'number' ? { totalTokens: usage.total_tokens } : {}),
+  };
+
+  return Object.keys(mapped).length === 0 ? undefined : mapped;
+}
+
+export function toAnthropicUsage(usage: {
+  readonly input_tokens?: number;
+  readonly output_tokens?: number;
+} | undefined): ReviewUsage | undefined {
+  if (!usage) {
+    return undefined;
+  }
+
+  const mapped: ReviewUsage = {
+    ...(typeof usage.input_tokens === 'number' ? { promptTokens: usage.input_tokens } : {}),
+    ...(typeof usage.output_tokens === 'number' ? { completionTokens: usage.output_tokens } : {}),
+  };
+
+  return Object.keys(mapped).length === 0 ? undefined : mapped;
+}
+
+export function withDiagnostics(result: ReviewResult, diagnostics: ReviewDiagnostics): ReviewResult {
+  const mergedDiagnostics = mergeDiagnostics(result.diagnostics, diagnostics);
+
+  return mergedDiagnostics ? { ...result, diagnostics: mergedDiagnostics } : result;
+}
+
+export function withProviderDefaults(diagnostics: ReviewDiagnostics, provider: string, model: string): ReviewDiagnostics {
+  return mergeDiagnostics(diagnostics, { provider, model }) ?? { provider, model };
+}
+
+export function mergeDiagnostics(
+  base: ReviewDiagnostics | undefined,
+  extra: ReviewDiagnostics | undefined,
+): ReviewDiagnostics | undefined {
+  if (!base && !extra) {
+    return undefined;
+  }
+
+  const provider = extra?.provider ?? base?.provider;
+  const model = extra?.model ?? base?.model;
+  const latencyMs = extra?.latencyMs ?? base?.latencyMs;
+  const usage = extra?.usage ?? base?.usage;
+  const errorCode = extra?.errorCode ?? base?.errorCode;
+  const message = extra?.message ?? base?.message;
+  const warnings = [...new Set([...(base?.warnings ?? []), ...(extra?.warnings ?? [])])];
+
+  const merged: ReviewDiagnostics = {
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+    ...(typeof latencyMs === 'number' ? { latencyMs } : {}),
+    ...(usage ? { usage } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+    ...(errorCode ? { errorCode } : {}),
+    ...(message ? { message } : {}),
+  };
+
+  return Object.keys(merged).length === 0 ? undefined : merged;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}

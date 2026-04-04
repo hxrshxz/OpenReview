@@ -24,6 +24,30 @@ const reviewRequestPolicySchema = z.object({
   }).optional(),
 });
 
+const reviewMemorySourceSchema = z.object({
+  path: z.string().min(1, 'Memory source path is required'),
+  title: z.string().min(1, 'Memory source title is required'),
+  excerpt: z.string().min(1, 'Memory source excerpt is required'),
+});
+
+const reviewMemoryContextSchema = z.object({
+  repository: z.string().min(1, 'Memory repository is required'),
+  headSha: z.string().min(1, 'Memory head SHA is required'),
+  generatedAt: z.string().min(1, 'Memory generatedAt is required'),
+  summary: z.string().min(1, 'Memory summary is required'),
+  sources: z.array(reviewMemorySourceSchema),
+  selectedSources: z.array(reviewMemorySourceSchema).optional(),
+  diagnostics: z.object({
+    candidateCount: z.number().int().nonnegative(),
+    sourceCount: z.number().int().nonnegative(),
+    selectionStatus: z.enum(['hit', 'miss', 'stale']).optional(),
+    selectedSourceCount: z.number().int().nonnegative().optional(),
+    selectedPaths: z.array(z.string().min(1)).optional(),
+    reason: z.string().min(1).optional(),
+    activeHeadSha: z.string().min(1).optional(),
+  }).optional(),
+});
+
 export const reviewRequestSchema = z.object({
   repository: z.string().min(1, 'Repository is required'),
   pullRequestNumber: z.number().int().positive('Pull request number must be positive'),
@@ -33,6 +57,7 @@ export const reviewRequestSchema = z.object({
   diff: z.string().min(1, 'Diff is required'),
   files: z.array(reviewRequestFileSchema).optional(),
   reviewPolicy: reviewRequestPolicySchema.optional(),
+  memoryContext: reviewMemoryContextSchema.optional(),
 });
 
 export const reviewFindingSchema = z.object({
@@ -128,6 +153,44 @@ function normalizeReviewRequestPolicy(policy: z.output<typeof reviewRequestPolic
   };
 }
 
+function normalizeReviewMemoryContext(memoryContext: z.output<typeof reviewMemoryContextSchema>) {
+  return {
+    repository: memoryContext.repository,
+    headSha: memoryContext.headSha,
+    generatedAt: memoryContext.generatedAt,
+    summary: memoryContext.summary,
+    sources: memoryContext.sources.map((source) => ({
+      path: source.path,
+      title: source.title,
+      excerpt: source.excerpt,
+    })),
+    ...(memoryContext.selectedSources
+      ? {
+          selectedSources: memoryContext.selectedSources.map((source) => ({
+            path: source.path,
+            title: source.title,
+            excerpt: source.excerpt,
+          })),
+        }
+      : {}),
+    ...(memoryContext.diagnostics
+      ? {
+          diagnostics: {
+            candidateCount: memoryContext.diagnostics.candidateCount,
+            sourceCount: memoryContext.diagnostics.sourceCount,
+            ...(memoryContext.diagnostics.selectionStatus ? { selectionStatus: memoryContext.diagnostics.selectionStatus } : {}),
+            ...(typeof memoryContext.diagnostics.selectedSourceCount === 'number'
+              ? { selectedSourceCount: memoryContext.diagnostics.selectedSourceCount }
+              : {}),
+            ...(memoryContext.diagnostics.selectedPaths ? { selectedPaths: memoryContext.diagnostics.selectedPaths } : {}),
+            ...(memoryContext.diagnostics.reason ? { reason: memoryContext.diagnostics.reason } : {}),
+            ...(memoryContext.diagnostics.activeHeadSha ? { activeHeadSha: memoryContext.diagnostics.activeHeadSha } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
 function normalizeReviewUsage(usage: z.output<typeof reviewUsageSchema>) {
   return {
     ...(typeof usage.promptTokens === 'number' ? { promptTokens: usage.promptTokens } : {}),
@@ -168,6 +231,7 @@ export function parseReviewRequest(input: unknown): ReviewRequest {
     diff: parsed.data.diff,
     ...(parsed.data.files ? { files: parsed.data.files.map(normalizeReviewRequestFile) } : {}),
     ...(parsed.data.reviewPolicy ? { reviewPolicy: normalizeReviewRequestPolicy(parsed.data.reviewPolicy) } : {}),
+    ...(parsed.data.memoryContext ? { memoryContext: normalizeReviewMemoryContext(parsed.data.memoryContext) } : {}),
   };
 }
 

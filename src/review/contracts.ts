@@ -34,6 +34,30 @@ export interface ReviewRequestPolicy {
   };
 }
 
+export interface ReviewMemorySource {
+  readonly path: string;
+  readonly title: string;
+  readonly excerpt: string;
+}
+
+export interface ReviewMemoryContext {
+  readonly repository: string;
+  readonly headSha: string;
+  readonly generatedAt: string;
+  readonly summary: string;
+  readonly sources: readonly ReviewMemorySource[];
+  readonly selectedSources?: readonly ReviewMemorySource[];
+  readonly diagnostics?: {
+    readonly candidateCount: number;
+    readonly sourceCount: number;
+    readonly selectionStatus?: 'hit' | 'miss' | 'stale';
+    readonly selectedSourceCount?: number;
+    readonly selectedPaths?: readonly string[];
+    readonly reason?: string;
+    readonly activeHeadSha?: string;
+  };
+}
+
 export interface ReviewRequest {
   readonly repository: string;
   readonly pullRequestNumber: number;
@@ -43,6 +67,7 @@ export interface ReviewRequest {
   readonly diff: string;
   readonly files?: readonly ReviewRequestFile[];
   readonly reviewPolicy?: ReviewRequestPolicy;
+  readonly memoryContext?: ReviewMemoryContext;
 }
 
 export interface ReviewFinding {

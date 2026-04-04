@@ -32,6 +32,35 @@ export async function createGitFixtureRepo(mode: 'staged' | 'worktree' | 'branch
     '  maxDiffLines: 1200',
     '',
   ].join('\n'));
+  await writeFile(join(cwd, 'README.md'), [
+    '# OpenReview Fixture Repo',
+    '',
+    'This fixture focuses on webhook signature verification and review-bot behavior.',
+    'Changes in src/github should be treated as high-signal review areas.',
+    '',
+  ].join('\n'));
+  await writeFile(join(cwd, 'package.json'), JSON.stringify({
+    name: 'openreview-fixture-repo',
+    type: 'module',
+    scripts: {
+      build: 'tsc -p tsconfig.json',
+      test: 'vitest run',
+    },
+    dependencies: {
+      fastify: '^5.0.0',
+    },
+    devDependencies: {
+      typescript: '^5.0.0',
+      vitest: '^3.0.0',
+    },
+  }, null, 2));
+  await writeFile(join(cwd, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: {
+      target: 'ES2022',
+      module: 'NodeNext',
+      strict: true,
+    },
+  }, null, 2));
   await writeFile(join(cwd, 'src/github/webhook-handler.ts'), [
     'export function verifySignature(signature: string, rawBody: string) {',
     '  return signature === rawBody;',
@@ -39,6 +68,13 @@ export async function createGitFixtureRepo(mode: 'staged' | 'worktree' | 'branch
     '',
   ].join('\n'));
   await writeFile(join(cwd, 'docs/readme.md'), '# docs\n');
+  await writeFile(join(cwd, 'docs/architecture.md'), [
+    '# Architecture',
+    '',
+    'Webhook signature validation must always use the raw request body.',
+    'The src/github webhook path is a high-signal correctness and security boundary.',
+    '',
+  ].join('\n'));
 
   await git(cwd, ['init', '-b', 'main']);
   await git(cwd, ['config', 'user.email', 'test@example.com']);

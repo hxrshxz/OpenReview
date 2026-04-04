@@ -8,9 +8,16 @@ import {
   type ReviewResult,
   type ReviewUsage,
 } from './contracts.js';
+import {
+  extractTextContent,
+  stripMarkdownFence,
+  toOpenAICompatibleUsage,
+  withDiagnostics,
+  withProviderDefaults,
+} from './provider-helpers.js';
 import { parseReviewResult } from './schema.js';
 
-const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const DEFAULT_OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_RETRIES = 1;
 
@@ -28,9 +35,10 @@ interface OpenRouterResponse {
 }
 
 export interface OpenRouterProviderOptions {
-  readonly env: Pick<Env, 'OPENROUTER_API_KEY' | 'OPENROUTER_MODEL'> | {
+  readonly env: Pick<Env, 'OPENROUTER_API_KEY' | 'OPENROUTER_MODEL' | 'OPENROUTER_BASE_URL'> | {
     readonly OPENROUTER_API_KEY?: string;
     readonly OPENROUTER_MODEL?: string;
+    readonly OPENROUTER_BASE_URL?: string;
   };
   readonly fetch?: typeof fetch;
   readonly apiUrl?: string;
@@ -56,7 +64,7 @@ class OpenRouterReviewProvider implements ReviewProvider {
     this.apiKey = options.env.OPENROUTER_API_KEY?.trim();
     this.model = options.env.OPENROUTER_MODEL?.trim() || 'openrouter/unspecified';
     this.fetchImpl = options.fetch ?? fetch;
-    this.apiUrl = options.apiUrl ?? OPENROUTER_API_URL;
+    this.apiUrl = options.apiUrl ?? options.env.OPENROUTER_BASE_URL?.trim() ?? DEFAULT_OPENROUTER_API_URL;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
   }
@@ -119,8 +127,8 @@ class OpenRouterReviewProvider implements ReviewProvider {
         }
 
         const payload = (await response.json()) as OpenRouterResponse;
-        const usage = toUsage(payload.usage);
-        const content = extractMessageContent(payload.choices?.[0]?.message?.content);
+        const usage = toOpenAICompatibleUsage(payload.usage);
+        const content = extractTextContent(payload.choices?.[0]?.message?.content);
 
         if (!content) {
           return this.createMalformedOutputResult({ latencyMs, usage });
@@ -187,87 +195,3 @@ class OpenRouterReviewProvider implements ReviewProvider {
   }
 }
 
-function extractMessageContent(content: unknown): string | null {
-  if (typeof content === 'string' && content.trim() !== '') {
-    return content;
-  }
-
-  if (!Array.isArray(content)) {
-    return null;
-  }
-
-  const text = content
-    .map((part) => {
-      if (typeof part === 'string') {
-        return part;
-      }
-
-      if (isRecord(part) && typeof part.text === 'string') {
-        return part.text;
-      }
-
-      return '';
-    })
-    .join('')
-    .trim();
-
-  return text === '' ? null : text;
-}
-
-function stripMarkdownFence(value: string): string {
-  return value.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
-}
-
-function toUsage(usage: OpenRouterResponse['usage']): ReviewUsage | undefined {
-  if (!usage) {
-    return undefined;
-  }
-
-  const mapped: ReviewUsage = {
-    ...(typeof usage.prompt_tokens === 'number' ? { promptTokens: usage.prompt_tokens } : {}),
-    ...(typeof usage.completion_tokens === 'number' ? { completionTokens: usage.completion_tokens } : {}),
-    ...(typeof usage.total_tokens === 'number' ? { totalTokens: usage.total_tokens } : {}),
-  };
-
-  return Object.keys(mapped).length === 0 ? undefined : mapped;
-}
-
-function withDiagnostics(result: ReviewResult, diagnostics: ReviewDiagnostics): ReviewResult {
-  const mergedDiagnostics = mergeDiagnostics(result.diagnostics, diagnostics);
-
-  return mergedDiagnostics ? { ...result, diagnostics: mergedDiagnostics } : result;
-}
-
-function withProviderDefaults(diagnostics: ReviewDiagnostics, provider: string, model: string): ReviewDiagnostics {
-  return mergeDiagnostics(diagnostics, { provider, model }) ?? { provider, model };
-}
-
-function mergeDiagnostics(base: ReviewDiagnostics | undefined, extra: ReviewDiagnostics | undefined): ReviewDiagnostics | undefined {
-  if (!base && !extra) {
-    return undefined;
-  }
-
-  const provider = extra?.provider ?? base?.provider;
-  const model = extra?.model ?? base?.model;
-  const latencyMs = extra?.latencyMs ?? base?.latencyMs;
-  const usage = extra?.usage ?? base?.usage;
-  const errorCode = extra?.errorCode ?? base?.errorCode;
-  const message = extra?.message ?? base?.message;
-  const warnings = [...new Set([...(base?.warnings ?? []), ...(extra?.warnings ?? [])])];
-
-  const merged: ReviewDiagnostics = {
-    ...(provider ? { provider } : {}),
-    ...(model ? { model } : {}),
-    ...(typeof latencyMs === 'number' ? { latencyMs } : {}),
-    ...(usage ? { usage } : {}),
-    ...(warnings.length > 0 ? { warnings } : {}),
-    ...(errorCode ? { errorCode } : {}),
-    ...(message ? { message } : {}),
-  };
-
-  return Object.keys(merged).length === 0 ? undefined : merged;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}

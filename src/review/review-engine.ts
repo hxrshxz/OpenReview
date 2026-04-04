@@ -8,12 +8,14 @@ import {
   type ReviewResult,
 } from './contracts.js';
 import { buildReviewPrompt } from './prompt.js';
+import { extractPathsFromDiff, normalizeFindingPaths } from './path-normalizer.js';
 import { parseReviewRequest, parseReviewResult, ReviewSchemaError } from './schema.js';
 
 export type {
   ReviewDiagnostics,
   ReviewEngine,
   ReviewFinding,
+  ReviewMemoryContext,
   ReviewPrompt,
   ReviewProvider,
   ReviewProviderInput,
@@ -35,7 +37,9 @@ export function createReviewEngine(provider: ReviewProvider): ReviewEngine {
       try {
         const prompt = buildReviewPrompt(request);
         const providerResult = await provider.review({ request, prompt });
-        const normalized = parseReviewResult(providerResult);
+        const parsed = parseReviewResult(providerResult);
+        const knownPaths = extractPathsFromDiff(request.diff);
+        const normalized = normalizeFindingPaths(parsed, knownPaths);
 
         return withProviderDiagnostics(normalized, provider);
       } catch (error) {

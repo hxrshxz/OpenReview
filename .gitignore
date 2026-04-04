@@ -3,6 +3,7 @@
 .gsd/activity/
 .gsd/runtime/
 .gsd/worktrees/
+.worktrees/
 .gsd/auto.lock
 .gsd/metrics.json
 .gsd/STATE.md

@@ -11,7 +11,7 @@ FROM node:20-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package*.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev && mkdir -p /app/data
 COPY --from=build /app/dist ./dist
 COPY .env.example ./.env.example
 EXPOSE 3000
