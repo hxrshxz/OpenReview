@@ -128,6 +128,17 @@ describe('M006 S02 codebase indexing and security', () => {
       expect('cweId' in finding).toBe(false);
     });
 
+    it('parseReviewResult preserves explicit failure outcomes for downstream handling', () => {
+      const result = parseReviewResult({
+        summary: 'Provider output could not be completed.',
+        outcome: 'failure',
+        findings: [],
+      });
+
+      expect(result.outcome).toBe('failure');
+      expect(result.findings).toEqual([]);
+    });
+
     it('reviewRequestSchema accepts codebaseContext', () => {
       const parsed = reviewRequestSchema.safeParse({
         repository: 'owner/repo',
@@ -801,6 +812,29 @@ numpy==1.24.3
       expect(prompt.system).toContain('OWASP Top 10 2021');
       expect(prompt.system).toContain('owaspCategory');
       expect(prompt.system).toContain('cweId');
+    });
+
+    it('prunes oversized repo memory payloads to enforce the prompt budget', () => {
+      const payload = 'MEMORY_PAYLOAD_1234567890\n'.repeat(25_000);
+      const request = makeBaseRequest({
+        memoryContext: {
+          repository: 'owner/repo',
+          headSha: 'abc123',
+          generatedAt: '2026-04-05T00:00:00.000Z',
+          summary: payload,
+          sources: [
+            {
+              path: 'docs/memory.md',
+              title: 'Oversized memory',
+              excerpt: payload,
+            },
+          ],
+        },
+      });
+
+      const prompt = buildReviewPrompt(request);
+      expect(prompt.user.length).toBeLessThanOrEqual(500_000);
+      expect(prompt.user).not.toContain('MEMORY_PAYLOAD_1234567890');
     });
 
     it('includes owaspCategory and cweId guidance in output contract', () => {

@@ -139,8 +139,8 @@ describe('M002/S03 repeated-flow trust contracts', () => {
       expect(second.statusCode).toBe(202);
       expect(third.statusCode).toBe(202);
       expect(runtime.store.listReviewRuns()).toHaveLength(3);
-      expect(runtime.store.listReviewRuns().map((run) => run.reviewResult?.outcome)).toEqual(['success', 'neutral', 'failure']);
-      expect(runtime.store.listReviewRuns().map((run) => run.reviewResult?.diagnostics?.errorCode ?? null)).toEqual([null, 'PROVIDER_RESPONSE_INVALID', 'PROVIDER_REQUEST_FAILED']);
+      expect(runtime.store.listReviewRuns().map((run) => run.reviewResult?.outcome)).toEqual(['failure', 'neutral', 'success']);
+      expect(runtime.store.listReviewRuns().map((run) => run.reviewResult?.diagnostics?.errorCode ?? null)).toEqual(['PROVIDER_REQUEST_FAILED', 'PROVIDER_RESPONSE_INVALID', null]);
     } finally {
       await runtime.close();
     }

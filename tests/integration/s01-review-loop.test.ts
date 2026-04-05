@@ -245,26 +245,26 @@ describe('S01 review loop integration shell', () => {
     expect(secondResponse.statusCode).toBe(202);
     expect(runtime.store.listReviewRuns()).toEqual([
       expect.objectContaining({
-        deliveryId: 'delivery-opened-001',
-        headSha: 'abc123def456',
+        deliveryId: 'delivery-opened-002',
+        headSha: 'def789ghi000',
         phase: 'reviewed',
         status: 'completed',
       }),
       expect.objectContaining({
-        deliveryId: 'delivery-opened-002',
-        headSha: 'def789ghi000',
+        deliveryId: 'delivery-opened-001',
+        headSha: 'abc123def456',
         phase: 'reviewed',
         status: 'completed',
       }),
     ]);
     expect(runtime.store.listReviewPublications()).toEqual([
       expect.objectContaining({
-        reviewRunId: firstResponse.json().reviewRunId,
+        reviewRunId: secondResponse.json().reviewRunId,
         checkRunId: 'check_1',
         summaryCommentId: 'comment_1',
       }),
       expect.objectContaining({
-        reviewRunId: secondResponse.json().reviewRunId,
+        reviewRunId: firstResponse.json().reviewRunId,
         checkRunId: 'check_1',
         summaryCommentId: 'comment_1',
       }),

@@ -89,13 +89,8 @@ describe('M005/S03 review contract wave', () => {
 
       expect(response.statusCode).toBe(202);
       expect(provider.review).toHaveBeenCalledTimes(1);
-      expect(summaryClient.createIssueComment).toHaveBeenCalledWith(
-        expect.objectContaining({
-          body: expect.stringContaining('No actionable security issues found in the changed lines.'),
-        }),
-      );
-      expect(summaryClient.createIssueComment.mock.calls[0]?.[0].body).not.toContain('Walkthrough Summary');
-      expect(summaryClient.createIssueComment.mock.calls[0]?.[0].body).not.toContain('Risk Summary');
+      expect(summaryClient.createIssueComment).not.toHaveBeenCalled();
+      expect(summaryClient.updateIssueComment).not.toHaveBeenCalled();
     } finally {
       await runtime.close();
     }
