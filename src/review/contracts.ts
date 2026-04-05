@@ -16,6 +16,9 @@ export const reviewErrorCodes = [
   'REVIEW_REQUEST_INVALID',
   'PROVIDER_CONFIG_INVALID',
   'PROVIDER_REQUEST_FAILED',
+  'PROVIDER_RATE_LIMITED',
+  'PROVIDER_AUTH_FAILED',
+  'PROVIDER_CONTEXT_EXCEEDED',
   'PROVIDER_RESPONSE_INVALID',
 ] as const;
 export type ReviewErrorCode = (typeof reviewErrorCodes)[number];

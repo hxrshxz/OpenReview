@@ -424,12 +424,20 @@ export function parseReviewResult(input: unknown): ReviewResult {
       }
     : baseDiagnostics;
 
+  // Normalize provider output while preserving explicit failure outcomes for callers.
+  let normalizedOutcome = parsed.data.outcome;
+  let normalizedFindings = validFindings;
+
+  if (normalizedOutcome === 'success' && normalizedFindings.length === 0) {
+    normalizedOutcome = 'neutral';
+  }
+
   return {
     summary: parsed.data.summary,
     ...(parsed.data.walkthroughSummary ? { walkthroughSummary: parsed.data.walkthroughSummary } : {}),
     ...(parsed.data.riskSummary ? { riskSummary: parsed.data.riskSummary } : {}),
-    findings: validFindings,
-    outcome: parsed.data.outcome,
+    findings: normalizedFindings,
+    outcome: normalizedOutcome,
     ...(parsed.data.prComplexity ? { prComplexity: parsed.data.prComplexity } : {}),
     ...(diagnosticsWithWarnings ? { diagnostics: diagnosticsWithWarnings } : {}),
   };

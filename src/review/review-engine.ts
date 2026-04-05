@@ -4,6 +4,7 @@ import {
   REVIEW_INVALID_REQUEST_SUMMARY,
   type ReviewDiagnostics,
   type ReviewEngine,
+  type ReviewErrorCode,
   type ReviewProvider,
   type ReviewResult,
 } from './contracts.js';
@@ -53,6 +54,7 @@ export function createReviewEngine(provider: ReviewProvider): ReviewEngine {
           return createDegradedResult(provider, 'PROVIDER_RESPONSE_INVALID', 'Provider returned malformed review output');
         }
 
+        // Generic message to avoid leaking BYOK credentials from provider errors
         return createFailureResult(provider, 'PROVIDER_REQUEST_FAILED', 'Provider request failed', REVIEW_FAILURE_SUMMARY);
       }
     },
@@ -73,7 +75,7 @@ function validateRequest(requestInput: unknown) {
 
 function createFailureResult(
   provider: ReviewProvider,
-  errorCode: 'REVIEW_REQUEST_INVALID' | 'PROVIDER_REQUEST_FAILED',
+  errorCode: ReviewErrorCode,
   message: string,
   summary: string,
 ): ReviewResult {

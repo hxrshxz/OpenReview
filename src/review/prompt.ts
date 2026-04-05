@@ -1,6 +1,8 @@
 import type { RepoIndexNode, ReviewGotchaContext, ReviewPrompt, ReviewRequest } from './contracts.js';
 import { extractPathsFromDiff } from './path-normalizer.js';
 
+const MAX_PROMPT_CHARS = 500_000; // ~125k tokens, safe for most models
+
 export const REVIEW_OUTPUT_CONTRACT = `Return exactly one JSON object with this shape:
 {
   "outcome": "success" | "neutral",
@@ -77,7 +79,8 @@ function renderGotchaSection(context: ReviewGotchaContext): string | null {
 
   for (const entry of context.entries) {
     const filePart = entry.filePattern ? ` (file: ${entry.filePattern})` : '';
-    const line = `- [${entry.directive}] Category: ${entry.category} | "${entry.title}"${filePart}`;
+    const descPart = entry.description ? ` — ${entry.description}` : '';
+    const line = `- [${entry.directive}] ${entry.category}: "${entry.title}"${descPart}${filePart}`;
     const lineTokenEstimate = Math.ceil(line.length / 4);
 
     if (estimatedTokens + lineTokenEstimate > MAX_GOTCHA_TOKEN_BUDGET) {
@@ -180,36 +183,61 @@ For every security-related finding, you MUST include owaspCategory and cweId.`
     ? renderGotchaSection(request.gotchaContext)
     : null;
 
+  const memorySection = ['Repo Memory:', memorySummary].join('\n');
+
+  const systemParts = [
+    'You are OpenReview, a senior code reviewer focused on high-signal bug and risk detection.',
+    'Review the provided pull request context and only surface actionable issues that could break correctness, security, reliability, or maintainability.',
+    'Follow any repo-specific instructions, bounded repo memory, and path constraints when deciding what to review.',
+    'Calibrate severity carefully. Most style and naming issues should NOT be reported. Use \'nit\' only for genuinely useful observations.',
+    'If a diff entry shows a binary file (e.g., images, compiled assets, fonts), skip it — do not generate findings for binary files.',
+    ...(securityModeGuidance ? [securityModeGuidance] : []),
+    REVIEW_OUTPUT_CONTRACT,
+  ];
+
+  const userParts = [
+    `Repository: ${request.repository}`,
+    `Pull Request: #${request.pullRequestNumber}`,
+    `Head SHA: ${request.headSha}`,
+    `Title: ${request.title}`,
+    `Body: ${request.body.trim() === '' ? '(empty)' : request.body}`,
+    'Repo Review Policy:',
+    reviewPolicySummary,
+    'Explicit Feedback Context:',
+    feedbackSummary,
+    memorySection,
+    ...(gotchaSection ? [gotchaSection] : []),
+    ...(codebaseContextSection ? [codebaseContextSection] : []),
+    'Changed Files:',
+    fileSummary,
+    diffPathsSection,
+    ...(truncationNotice ? [truncationNotice] : []),
+    'Unified Diff:',
+    request.diff,
+  ];
+
+  // Holistic prompt budget — truncate lower-priority sections if total is too large
+  let totalChars = systemParts.join('\n').length + userParts.join('\n').length;
+
+  if (totalChars > MAX_PROMPT_CHARS) {
+    // Priority order: diff (essential) > gotchas > memory > codebase context
+    // Remove codebase context first, then memory, then truncate gotchas
+    const codebaseIdx = userParts.findIndex(p => p.includes('Codebase Context'));
+    if (codebaseIdx !== -1 && totalChars > MAX_PROMPT_CHARS) {
+      totalChars -= userParts[codebaseIdx]!.length;
+      userParts.splice(codebaseIdx, 1);
+    }
+
+    const memoryIdx = userParts.findIndex(p => p.startsWith('Repo Memory:'));
+    if (memoryIdx !== -1 && totalChars > MAX_PROMPT_CHARS) {
+      totalChars -= userParts[memoryIdx]!.length;
+      userParts.splice(memoryIdx, 1);
+    }
+  }
+
   return {
     responseSchema: REVIEW_OUTPUT_CONTRACT,
-    system: [
-      'You are OpenReview, a senior code reviewer focused on high-signal bug and risk detection.',
-      'Review the provided pull request context and only surface actionable issues that could break correctness, security, reliability, or maintainability.',
-      'Follow any repo-specific instructions, bounded repo memory, and path constraints when deciding what to review.',
-      'Calibrate severity carefully. Most style and naming issues should NOT be reported. Use \'nit\' only for genuinely useful observations.',
-      'If a diff entry shows a binary file (e.g., images, compiled assets, fonts), skip it — do not generate findings for binary files.',
-      ...(securityModeGuidance ? [securityModeGuidance] : []),
-    ].join('\n\n'),
-    user: [
-      `Repository: ${request.repository}`,
-      `Pull Request: #${request.pullRequestNumber}`,
-      `Head SHA: ${request.headSha}`,
-      `Title: ${request.title}`,
-      `Body: ${request.body.trim() === '' ? '(empty)' : request.body}`,
-      'Repo Review Policy:',
-      reviewPolicySummary,
-      'Explicit Feedback Context:',
-      feedbackSummary,
-      'Repo Memory:',
-      memorySummary,
-      ...(gotchaSection ? [gotchaSection] : []),
-      ...(codebaseContextSection ? [codebaseContextSection] : []),
-      'Changed Files:',
-      fileSummary,
-      diffPathsSection,
-      ...(truncationNotice ? [truncationNotice] : []),
-      'Unified Diff:',
-      request.diff,
-    ].join('\n\n'),
+    system: systemParts.join('\n\n'),
+    user: userParts.join('\n\n'),
   };
 }

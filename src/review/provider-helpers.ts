@@ -104,6 +104,14 @@ export function mergeDiagnostics(
   return Object.keys(merged).length === 0 ? undefined : merged;
 }
 
+export function classifyHttpError(status: number): string {
+  if (status === 401 || status === 403) return 'PROVIDER_AUTH_FAILED';
+  if (status === 429) return 'PROVIDER_RATE_LIMITED';
+  if (status === 400) return 'PROVIDER_REQUEST_FAILED';
+  if (status >= 500) return 'PROVIDER_REQUEST_FAILED';
+  return 'PROVIDER_REQUEST_FAILED';
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }

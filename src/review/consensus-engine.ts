@@ -15,6 +15,13 @@ export interface ConsensusReviewEngineOptions {
 export function createConsensusReviewEngine(options: ConsensusReviewEngineOptions): ReviewEngine {
   const { engine, passCount, threshold } = options;
 
+  if (passCount < 1) {
+    throw new Error('Consensus passCount must be >= 1');
+  }
+  if (threshold <= 0 || threshold > 1) {
+    throw new Error('Consensus threshold must be > 0 and <= 1');
+  }
+
   return {
     async review(request: unknown): Promise<ReviewResult> {
       const results = await collectPasses(engine, request, passCount);
@@ -47,14 +54,34 @@ export function createConsensusReviewEngine(options: ConsensusReviewEngineOption
 }
 
 async function collectPasses(engine: ReviewEngine, request: unknown, passCount: number): Promise<readonly ReviewResult[]> {
-  const results: ReviewResult[] = [];
+  const promises = Array.from({ length: passCount }, () =>
+    engine.review(request)
+  );
 
-  for (let i = 0; i < passCount; i++) {
-    try {
-      const result = await engine.review(request);
-      results.push(result);
-    } catch {
-      // Skip failed passes and continue with remaining
+  const settled = await Promise.allSettled(promises);
+  const results: ReviewResult[] = [];
+  const errors: string[] = [];
+
+  for (const result of settled) {
+    if (result.status === 'fulfilled') {
+      results.push(result.value);
+    } else {
+      errors.push(result.reason instanceof Error ? result.reason.message : String(result.reason));
+    }
+  }
+
+  if (errors.length > 0) {
+    // Attach error info to the last successful result's diagnostics if available
+    // so callers have visibility into partial failures
+    const warningMsg = `Consensus: ${errors.length}/${passCount} passes failed: ${errors.join('; ')}`;
+    if (results.length > 0 && results[results.length - 1]!.diagnostics) {
+      const lastResult = results[results.length - 1]!;
+      const existingWarnings = lastResult.diagnostics?.warnings ?? [];
+      const updatedDiagnostics = {
+        ...lastResult.diagnostics,
+        warnings: [...existingWarnings, warningMsg],
+      };
+      results[results.length - 1] = { ...lastResult, diagnostics: updatedDiagnostics };
     }
   }
 

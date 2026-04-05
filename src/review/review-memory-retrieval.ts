@@ -22,6 +22,32 @@ const STOP_WORDS = new Set([
   'request',
   'body',
   'path',
+  // Programming keywords (low relevance signal)
+  'import',
+  'class',
+  'interface',
+  'type',
+  'async',
+  'await',
+  'void',
+  'string',
+  'number',
+  'boolean',
+  'true',
+  'false',
+  'null',
+  'undefined',
+  // Common English filler words
+  'have',
+  'will',
+  'been',
+  'each',
+  'make',
+  'like',
+  'just',
+  'over',
+  'such',
+  'than',
 ]);
 
 export function selectReviewMemoryContext(input: {
@@ -118,7 +144,9 @@ function collectQueryTokens(files: readonly ReviewRequestFile[] | undefined, dif
     }
   }
 
-  return tokens;
+  // Cap unique tokens to prevent token explosion on large diffs
+  const allTokens = [...new Set(tokens)];
+  return allTokens.slice(0, 300);
 }
 
 /** Compute per-term document frequency across all source documents. */
@@ -158,7 +186,9 @@ function scoreBM25(
     const termFreq = tf.get(term) ?? 0;
     if (termFreq === 0) continue;
 
-    // IDF: log((N - n + 0.5) / (n + 0.5) + 1)
+    // BM25+ / Lucene variant: +1 inside log ensures IDF is always positive
+    // This is intentional for our small corpus (3-8 documents) where standard
+    // BM25 IDF can go negative when n > N/2
     const n = docFrequency.get(term) ?? 0;
     const idf = Math.log((corpusSize - n + 0.5) / (n + 0.5) + 1);
 
@@ -217,5 +247,5 @@ function tokenize(value: string): string[] {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
     .split(' ')
-    .filter((token) => token.length >= 4 && !STOP_WORDS.has(token));
+    .filter((token) => token.length >= 2 && !STOP_WORDS.has(token));
 }
