@@ -1,5 +1,7 @@
 import type { Env } from '../config/env.js';
 import type { ReviewProvider } from './contracts.js';
+import type { Logger } from '../observability/logger.js';
+import { assertNever } from '../shared/type-utils.js';
 import { createAnthropicProvider } from './anthropic-provider.js';
 import { createBedrockProvider } from './bedrock-provider.js';
 import { createCopilotProvider } from './copilot-provider.js';
@@ -11,9 +13,10 @@ import { createVertexProvider } from './vertex-provider.js';
 export interface CreateReviewProviderOptions {
   readonly env: Env;
   readonly fetch?: typeof fetch;
+  readonly logger?: Logger;
 }
 
-export function createReviewProviderFromEnv({ env, fetch }: CreateReviewProviderOptions): ReviewProvider {
+export function createReviewProviderFromEnv({ env, fetch, logger }: CreateReviewProviderOptions): ReviewProvider {
   switch (env.OPENREVIEW_PROVIDER) {
     case 'openrouter':
       return createOpenRouterProvider({ env, ...(fetch ? { fetch } : {}) });
@@ -22,6 +25,9 @@ export function createReviewProviderFromEnv({ env, fetch }: CreateReviewProvider
     case 'anthropic':
       return createAnthropicProvider({ env, ...(fetch ? { fetch } : {}) });
     case 'gemini':
+      logger?.warn('provider.gemini.api_key_in_url', {
+        detail: 'Gemini provider sends the API key as a URL query parameter per Google API conventions. Ensure network logs are not exposed.',
+      });
       return createGeminiProvider({ env, ...(fetch ? { fetch } : {}) });
     case 'openai':
       return createOpenAICompatibleProvider({
@@ -72,8 +78,4 @@ export function createReviewProviderFromEnv({ env, fetch }: CreateReviewProvider
     default:
       return assertNever(env.OPENREVIEW_PROVIDER);
   }
-}
-
-function assertNever(value: never): never {
-  throw new Error(`Unsupported review provider: ${String(value)}`);
 }

@@ -9,6 +9,7 @@ import {
 } from './contracts.js';
 import { buildReviewPrompt } from './prompt.js';
 import { extractPathsFromDiff, normalizeFindingPaths } from './path-normalizer.js';
+import { mergeDiagnostics } from './provider-helpers.js';
 import { parseReviewRequest, parseReviewResult, ReviewSchemaError } from './schema.js';
 
 export type {
@@ -16,6 +17,8 @@ export type {
   ReviewDiagnostics,
   ReviewEngine,
   ReviewFinding,
+  ReviewGotchaContext,
+  ReviewGotchaEntry,
   ReviewMemoryContext,
   ReviewPrompt,
   ReviewProvider,
@@ -113,32 +116,6 @@ function withProviderDiagnostics(result: ReviewResult, provider: ReviewProvider)
   });
 
   return diagnostics ? { ...result, diagnostics } : result;
-}
-
-function mergeDiagnostics(base: ReviewDiagnostics | undefined, extra: ReviewDiagnostics | undefined): ReviewDiagnostics | undefined {
-  if (!base && !extra) {
-    return undefined;
-  }
-
-  const provider = extra?.provider ?? base?.provider;
-  const model = extra?.model ?? base?.model;
-  const latencyMs = extra?.latencyMs ?? base?.latencyMs;
-  const usage = extra?.usage ?? base?.usage;
-  const errorCode = extra?.errorCode ?? base?.errorCode;
-  const message = extra?.message ?? base?.message;
-  const warnings = [...new Set([...(base?.warnings ?? []), ...(extra?.warnings ?? [])])];
-
-  const merged: ReviewDiagnostics = {
-    ...(provider ? { provider } : {}),
-    ...(model ? { model } : {}),
-    ...(typeof latencyMs === 'number' ? { latencyMs } : {}),
-    ...(usage ? { usage } : {}),
-    ...(warnings.length > 0 ? { warnings } : {}),
-    ...(errorCode ? { errorCode } : {}),
-    ...(message ? { message } : {}),
-  };
-
-  return Object.keys(merged).length === 0 ? undefined : merged;
 }
 
 export { createConsensusReviewEngine, type ConsensusReviewEngineOptions } from './consensus-engine.js';

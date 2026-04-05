@@ -4,15 +4,59 @@ import { join } from 'node:path';
 import type { GitHubInstallationClient } from '../github/app-client.js';
 import type { ReviewMemoryContext, ReviewMemorySource } from './contracts.js';
 
-const REVIEW_MEMORY_CANDIDATES = [
+/** Always fetched regardless of ecosystem. */
+const UNIVERSAL_CANDIDATES = [
   'README.md',
-  'package.json',
-  'tsconfig.json',
+  'CONTRIBUTING.md',
+  'ARCHITECTURE.md',
+  'CODEOWNERS',
+  'AGENTS.md',
+  'CLAUDE.md',
+  '.github/PULL_REQUEST_TEMPLATE.md',
   'docs/architecture.md',
   'docs/readme.md',
 ] as const;
 
-const MAX_SOURCES = 5;
+/** Signature file → additional candidates to include when it exists. */
+const ECOSYSTEM_CANDIDATES: ReadonlyArray<{ signature: string; extras: readonly string[] }> = [
+  { signature: 'package.json', extras: ['package.json', 'tsconfig.json'] },
+  { signature: 'pyproject.toml', extras: ['pyproject.toml', 'setup.cfg'] },
+  { signature: 'Cargo.toml', extras: ['Cargo.toml'] },
+  { signature: 'go.mod', extras: ['go.mod'] },
+  { signature: 'build.gradle', extras: ['build.gradle'] },
+  { signature: 'pom.xml', extras: ['pom.xml'] },
+  { signature: 'Gemfile', extras: ['Gemfile'] },
+];
+
+/** Tooling & lint config — only fetched if the file actually exists. */
+const TOOLING_CANDIDATES = [
+  'Dockerfile',
+  'docker-compose.yml',
+  'Makefile',
+  'justfile',
+  '.eslintrc.json',
+  '.eslintrc.js',
+  '.eslintrc.yml',
+  '.prettierrc',
+  '.prettierrc.json',
+  '.prettierrc.yml',
+  'ruff.toml',
+  '.rubocop.yml',
+] as const;
+
+/** Lock files that should never be indexed. */
+const LOCK_FILE_PATTERNS = new Set([
+  'package-lock.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'Cargo.lock',
+  'Gemfile.lock',
+  'poetry.lock',
+  'go.sum',
+  'composer.lock',
+]);
+
+const MAX_SOURCES = 8;
 const MAX_EXCERPT_LENGTH = 320;
 const MAX_TEXT_LINES = 8;
 
@@ -31,17 +75,22 @@ export async function loadGitHubReviewMemory(input: {
     return undefined;
   }
 
-  const documents = (await Promise.all(
-    REVIEW_MEMORY_CANDIDATES.map(async (path): Promise<ReviewMemoryDocument | null> => {
-      const content = await input.client.getRepositoryContent?.({
-        repository: input.repository,
-        path,
-        ref: input.headSha,
-      });
+  const fetchFile = async (path: string): Promise<ReviewMemoryDocument | null> => {
+    const content = await input.client.getRepositoryContent?.({
+      repository: input.repository,
+      path,
+      ref: input.headSha,
+    });
+    return content ? { path, content } : null;
+  };
 
-      return content ? { path, content } : null;
-    }),
-  )).filter((value): value is ReviewMemoryDocument => value !== null);
+  const candidates = await resolveCandidates(
+    (path: string) => fetchFile(path).then((doc) => doc !== null),
+  );
+
+  const documents = (
+    await Promise.all(candidates.map(fetchFile))
+  ).filter((value): value is ReviewMemoryDocument => value !== null);
 
   return buildReviewMemoryContext({
     repository: input.repository,
@@ -57,8 +106,19 @@ export async function loadLocalReviewMemory(input: {
   headSha: string;
   now?: () => Date;
 }): Promise<ReviewMemoryContext | undefined> {
+  const fileExists = async (relativePath: string): Promise<boolean> => {
+    try {
+      await readFile(join(input.cwd, relativePath), 'utf8');
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const candidates = await resolveCandidates(fileExists);
+
   const documents = (await Promise.all(
-    REVIEW_MEMORY_CANDIDATES.map(async (relativePath): Promise<ReviewMemoryDocument | null> => {
+    candidates.map(async (relativePath): Promise<ReviewMemoryDocument | null> => {
       try {
         const content = await readFile(join(input.cwd, relativePath), 'utf8');
         return { path: relativePath, content };
@@ -105,10 +165,51 @@ export function buildReviewMemoryContext(input: {
     summary: `Repo memory synthesized from ${sourcePaths.join(', ')}.`,
     sources,
     diagnostics: {
-      candidateCount: REVIEW_MEMORY_CANDIDATES.length,
+      candidateCount: input.documents.length,
       sourceCount: sources.length,
     },
   };
+}
+
+/**
+ * Builds the candidate list using a tiered approach:
+ * 1. Universal files — always included
+ * 2. Ecosystem files — only if their signature file exists
+ * 3. Tooling/lint config — only if they exist
+ * Lock files are always skipped.
+ */
+async function resolveCandidates(
+  exists: (path: string) => Promise<boolean>,
+): Promise<string[]> {
+  const candidates = new Set<string>();
+
+  // Tier 1: Universal
+  for (const path of UNIVERSAL_CANDIDATES) {
+    candidates.add(path);
+  }
+
+  // Tier 2: Ecosystem — check signature file presence first
+  for (const { signature, extras } of ECOSYSTEM_CANDIDATES) {
+    if (await exists(signature)) {
+      for (const extra of extras) {
+        candidates.add(extra);
+      }
+    }
+  }
+
+  // Tier 3: Tooling & lint config — probe each
+  for (const path of TOOLING_CANDIDATES) {
+    if (await exists(path)) {
+      candidates.add(path);
+    }
+  }
+
+  // Remove lock files
+  for (const lockFile of LOCK_FILE_PATTERNS) {
+    candidates.delete(lockFile);
+  }
+
+  return [...candidates];
 }
 
 function toMemorySource(document: ReviewMemoryDocument): ReviewMemorySource | null {
@@ -178,15 +279,54 @@ function titleForPath(path: string): string {
   switch (path) {
     case 'README.md':
       return 'Project README';
+    case 'CONTRIBUTING.md':
+      return 'Contributing guide';
+    case 'ARCHITECTURE.md':
+      return 'Architecture notes';
+    case 'CODEOWNERS':
+      return 'Code owners';
+    case 'AGENTS.md':
+      return 'AI agent instructions';
+    case 'CLAUDE.md':
+      return 'Claude AI instructions';
+    case '.github/PULL_REQUEST_TEMPLATE.md':
+      return 'PR template';
     case 'package.json':
       return 'Package manifest';
     case 'tsconfig.json':
       return 'TypeScript config';
+    case 'pyproject.toml':
+      return 'Python project config';
+    case 'Cargo.toml':
+      return 'Rust project config';
+    case 'go.mod':
+      return 'Go module config';
+    case 'setup.cfg':
+      return 'Python setup config';
+    case 'build.gradle':
+      return 'Gradle build config';
+    case 'pom.xml':
+      return 'Maven project config';
+    case 'Gemfile':
+      return 'Ruby gem dependencies';
+    case 'Dockerfile':
+      return 'Docker build config';
+    case 'docker-compose.yml':
+      return 'Docker Compose config';
+    case 'Makefile':
+      return 'Makefile';
+    case 'justfile':
+      return 'Justfile';
     case 'docs/readme.md':
       return 'Docs overview';
     case 'docs/architecture.md':
       return 'Architecture notes';
     default:
+      // Lint config files
+      if (path.startsWith('.eslintrc')) return 'ESLint config';
+      if (path.startsWith('.prettierrc')) return 'Prettier config';
+      if (path === 'ruff.toml') return 'Ruff linter config';
+      if (path === '.rubocop.yml') return 'RuboCop config';
       return path;
   }
 }

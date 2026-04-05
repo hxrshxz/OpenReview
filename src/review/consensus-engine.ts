@@ -63,7 +63,7 @@ async function collectPasses(engine: ReviewEngine, request: unknown, passCount: 
 
 function fingerprintFinding(finding: ReviewFinding): string {
   const normalizedTitle = finding.title.toLowerCase().trim();
-  return `${finding.path}:${finding.line}:${finding.severity}:${normalizedTitle}`;
+  return `${finding.path}:${finding.line}:${normalizedTitle}`;
 }
 
 function groupByFingerprint(findings: readonly ReviewFinding[]): Map<string, readonly ReviewFinding[]> {

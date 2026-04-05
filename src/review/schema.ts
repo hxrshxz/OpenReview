@@ -98,17 +98,27 @@ export const reviewRequestSchema = z.object({
   title: z.string().min(1, 'Title is required'),
   body: z.string(),
   diff: z.string().min(1, 'Diff is required'),
+  diffTruncated: z.boolean().optional(),
   files: z.array(reviewRequestFileSchema).optional(),
   reviewPolicy: reviewRequestPolicySchema.optional(),
   feedbackContext: reviewFeedbackContextSchema.optional(),
   interactionIntent: reviewInteractionIntentSchema.optional(),
   memoryContext: reviewMemoryContextSchema.optional(),
   codebaseContext: codebaseContextSchema.optional(),
+  gotchaContext: z.object({
+    entries: z.array(z.object({
+      directive: z.enum(['SUPPRESS', 'CAUTION', 'CONVENTION']),
+      category: z.string().min(1),
+      title: z.string().min(1),
+      description: z.string().min(1),
+      filePattern: z.string().min(1).optional(),
+    })),
+  }).optional(),
 });
 
 export const reviewFindingSchema = z.object({
   path: z.string().min(1, 'Finding path is required'),
-  line: z.number().int().positive('Finding line must be positive'),
+  line: z.number().int().nonnegative('Finding line must be non-negative'),
   severity: z.enum(reviewSeverities),
   title: z.string().min(1, 'Finding title is required'),
   body: z.string().min(1, 'Finding body is required'),
@@ -313,6 +323,18 @@ function normalizeCodebaseContext(context: z.output<typeof codebaseContextSchema
   };
 }
 
+function normalizeGotchaContext(context: { entries: Array<{ directive: 'SUPPRESS' | 'CAUTION' | 'CONVENTION'; category: string; title: string; description: string; filePattern?: string | undefined }> }) {
+  return {
+    entries: context.entries.map((entry) => ({
+      directive: entry.directive,
+      category: entry.category,
+      title: entry.title,
+      description: entry.description,
+      ...(entry.filePattern ? { filePattern: entry.filePattern } : {}),
+    })),
+  };
+}
+
 export function parseReviewRequest(input: unknown): ReviewRequest {
   const parsed = reviewRequestSchema.safeParse(input);
 
@@ -331,17 +353,31 @@ export function parseReviewRequest(input: unknown): ReviewRequest {
     title: parsed.data.title,
     body: parsed.data.body,
     diff: parsed.data.diff,
+    ...(parsed.data.diffTruncated === true ? { diffTruncated: true } : {}),
     ...(parsed.data.files ? { files: parsed.data.files.map(normalizeReviewRequestFile) } : {}),
     ...(parsed.data.reviewPolicy ? { reviewPolicy: normalizeReviewRequestPolicy(parsed.data.reviewPolicy) } : {}),
     ...(parsed.data.feedbackContext ? { feedbackContext: normalizeReviewFeedbackContext(parsed.data.feedbackContext) } : {}),
     ...(parsed.data.interactionIntent ? { interactionIntent: normalizeReviewInteractionIntent(parsed.data.interactionIntent) } : {}),
     ...(parsed.data.memoryContext ? { memoryContext: normalizeReviewMemoryContext(parsed.data.memoryContext) } : {}),
     ...(parsed.data.codebaseContext ? { codebaseContext: normalizeCodebaseContext(parsed.data.codebaseContext) } : {}),
+    ...(parsed.data.gotchaContext ? { gotchaContext: normalizeGotchaContext(parsed.data.gotchaContext) } : {}),
   };
 }
 
+/** Schema for the review result envelope without strict finding validation.
+ *  Individual findings are validated separately for partial recovery. */
+const reviewResultEnvelopeSchema = z.object({
+  summary: z.string().min(1, 'Summary is required'),
+  walkthroughSummary: z.string().min(1, 'Walkthrough summary must not be empty').optional(),
+  riskSummary: z.string().min(1, 'Risk summary must not be empty').optional(),
+  prComplexity: prComplexitySchema.optional(),
+  findings: z.array(z.unknown()),
+  outcome: z.enum(reviewOutcomes),
+  diagnostics: reviewDiagnosticsSchema.optional(),
+});
+
 export function parseReviewResult(input: unknown): ReviewResult {
-  const parsed = reviewResultSchema.safeParse(input);
+  const parsed = reviewResultEnvelopeSchema.safeParse(input);
 
   if (!parsed.success) {
     throw new ReviewSchemaError(
@@ -351,24 +387,50 @@ export function parseReviewResult(input: unknown): ReviewResult {
     );
   }
 
+  const validFindings: ReviewResult['findings'][number][] = [];
+  const warnings: string[] = [];
+
+  for (let i = 0; i < parsed.data.findings.length; i++) {
+    const findingResult = reviewFindingSchema.safeParse(parsed.data.findings[i]);
+
+    if (findingResult.success) {
+      const finding = findingResult.data;
+      validFindings.push({
+        path: finding.path,
+        line: finding.line,
+        severity: finding.severity,
+        title: finding.title,
+        body: finding.body,
+        ...(finding.confidence ? { confidence: finding.confidence } : {}),
+        ...(finding.suggestion ? { suggestion: finding.suggestion } : {}),
+        ...(finding.reproductionSteps ? { reproductionSteps: finding.reproductionSteps } : {}),
+        ...(finding.owaspCategory ? { owaspCategory: finding.owaspCategory } : {}),
+        ...(finding.cweId ? { cweId: finding.cweId } : {}),
+      });
+    } else {
+      const issues = findingResult.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ');
+      warnings.push(`Dropped invalid finding at index ${i}: ${issues}`);
+    }
+  }
+
+  const baseDiagnostics = parsed.data.diagnostics
+    ? normalizeReviewDiagnostics(parsed.data.diagnostics)
+    : undefined;
+
+  const diagnosticsWithWarnings = warnings.length > 0
+    ? {
+        ...(baseDiagnostics ?? {}),
+        warnings: [...(baseDiagnostics?.warnings ?? []), ...warnings],
+      }
+    : baseDiagnostics;
+
   return {
     summary: parsed.data.summary,
     ...(parsed.data.walkthroughSummary ? { walkthroughSummary: parsed.data.walkthroughSummary } : {}),
     ...(parsed.data.riskSummary ? { riskSummary: parsed.data.riskSummary } : {}),
-    findings: parsed.data.findings.map((finding) => ({
-      path: finding.path,
-      line: finding.line,
-      severity: finding.severity,
-      title: finding.title,
-      body: finding.body,
-      ...(finding.confidence ? { confidence: finding.confidence } : {}),
-      ...(finding.suggestion ? { suggestion: finding.suggestion } : {}),
-      ...(finding.reproductionSteps ? { reproductionSteps: finding.reproductionSteps } : {}),
-      ...(finding.owaspCategory ? { owaspCategory: finding.owaspCategory } : {}),
-      ...(finding.cweId ? { cweId: finding.cweId } : {}),
-    })),
+    findings: validFindings,
     outcome: parsed.data.outcome,
     ...(parsed.data.prComplexity ? { prComplexity: parsed.data.prComplexity } : {}),
-    ...(parsed.data.diagnostics ? { diagnostics: normalizeReviewDiagnostics(parsed.data.diagnostics) } : {}),
+    ...(diagnosticsWithWarnings ? { diagnostics: diagnosticsWithWarnings } : {}),
   };
 }

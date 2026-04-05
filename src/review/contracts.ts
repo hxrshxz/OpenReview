@@ -90,6 +90,7 @@ export interface ReviewRequest {
   readonly title: string;
   readonly body: string;
   readonly diff: string;
+  readonly diffTruncated?: boolean;
   readonly files?: readonly ReviewRequestFile[];
   readonly reviewPolicy?: ReviewRequestPolicy;
   readonly feedbackContext?: ReviewFeedbackContext;
@@ -104,6 +105,19 @@ export interface ReviewRequest {
     readonly relevantNodes: readonly RepoIndexNode[];
     readonly indexStatus: 'ready' | 'stale' | 'missing';
   };
+  readonly gotchaContext?: ReviewGotchaContext;
+}
+
+export interface ReviewGotchaEntry {
+  readonly directive: 'SUPPRESS' | 'CAUTION' | 'CONVENTION';
+  readonly category: string;
+  readonly title: string;
+  readonly description: string;
+  readonly filePattern?: string;
+}
+
+export interface ReviewGotchaContext {
+  readonly entries: readonly ReviewGotchaEntry[];
 }
 
 export interface ReviewFinding {

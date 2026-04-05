@@ -1,4 +1,4 @@
-import type { RepoIndexNode, ReviewPrompt, ReviewRequest } from './contracts.js';
+import type { RepoIndexNode, ReviewGotchaContext, ReviewPrompt, ReviewRequest } from './contracts.js';
 import { extractPathsFromDiff } from './path-normalizer.js';
 
 export const REVIEW_OUTPUT_CONTRACT = `Return exactly one JSON object with this shape:
@@ -57,6 +57,39 @@ function renderIndexNodes(nodes: readonly RepoIndexNode[], depth: number = 0): s
       return line;
     })
     .join('\n');
+}
+
+const MAX_GOTCHA_TOKEN_BUDGET = 3000;
+
+function renderGotchaSection(context: ReviewGotchaContext): string | null {
+  if (context.entries.length === 0) {
+    return null;
+  }
+
+  const lines: string[] = [
+    '## Repository Learnings (MANDATORY)',
+    'The following patterns have been learned from previous reviews of this repository.',
+    'You MUST respect these learnings:',
+    '',
+  ];
+
+  let estimatedTokens = 50; // Header overhead
+
+  for (const entry of context.entries) {
+    const filePart = entry.filePattern ? ` (file: ${entry.filePattern})` : '';
+    const line = `- [${entry.directive}] Category: ${entry.category} | "${entry.title}"${filePart}`;
+    const lineTokenEstimate = Math.ceil(line.length / 4);
+
+    if (estimatedTokens + lineTokenEstimate > MAX_GOTCHA_TOKEN_BUDGET) {
+      lines.push('- ... (additional learnings truncated for token budget)');
+      break;
+    }
+
+    lines.push(line);
+    estimatedTokens += lineTokenEstimate;
+  }
+
+  return lines.join('\n');
 }
 
 export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
@@ -139,6 +172,14 @@ You are in security review mode. Pay special attention to:
 For every security-related finding, you MUST include owaspCategory and cweId.`
     : null;
 
+  const truncationNotice = request.diffTruncated
+    ? 'NOTE: This diff has been truncated to fit context limits. You are reviewing a partial diff — some files or hunks may be missing.'
+    : null;
+
+  const gotchaSection = request.gotchaContext
+    ? renderGotchaSection(request.gotchaContext)
+    : null;
+
   return {
     responseSchema: REVIEW_OUTPUT_CONTRACT,
     system: [
@@ -146,7 +187,7 @@ For every security-related finding, you MUST include owaspCategory and cweId.`
       'Review the provided pull request context and only surface actionable issues that could break correctness, security, reliability, or maintainability.',
       'Follow any repo-specific instructions, bounded repo memory, and path constraints when deciding what to review.',
       'Calibrate severity carefully. Most style and naming issues should NOT be reported. Use \'nit\' only for genuinely useful observations.',
-      REVIEW_OUTPUT_CONTRACT,
+      'If a diff entry shows a binary file (e.g., images, compiled assets, fonts), skip it — do not generate findings for binary files.',
       ...(securityModeGuidance ? [securityModeGuidance] : []),
     ].join('\n\n'),
     user: [
@@ -161,10 +202,12 @@ For every security-related finding, you MUST include owaspCategory and cweId.`
       feedbackSummary,
       'Repo Memory:',
       memorySummary,
+      ...(gotchaSection ? [gotchaSection] : []),
       ...(codebaseContextSection ? [codebaseContextSection] : []),
       'Changed Files:',
       fileSummary,
       diffPathsSection,
+      ...(truncationNotice ? [truncationNotice] : []),
       'Unified Diff:',
       request.diff,
     ].join('\n\n'),
