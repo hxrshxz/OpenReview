@@ -71,17 +71,3 @@ function extractFileDiff(diff: string, path: string): string | null {
 
   return null;
 }
-
-export function extractKnownPaths(diff: string): string[] {
-  const paths: string[] = [];
-  const regex = /^diff --git a\/.+ b\/(.+)$/gm;
-  let match: RegExpExecArray | null;
-
-  while ((match = regex.exec(diff)) !== null) {
-    if (match[1] !== undefined) {
-      paths.push(match[1]);
-    }
-  }
-
-  return paths;
-}

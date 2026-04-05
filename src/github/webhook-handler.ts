@@ -5,6 +5,8 @@ import { createReviewRunner, type ReviewRunner } from '../jobs/review-runner.js'
 import { createReviewStateStore, type ReviewStateStore } from '../storage/sqlite.js';
 import type { Env } from '../config/env.js';
 import { createGitHubInstallationClientFactory, type GitHubInstallationClientFactory } from './app-client.js';
+import { buildRepoTree, type GitHubTreeClient, type TreeSummarizer } from '../indexing/tree-builder.js';
+import { splitRepository } from './utils.js';
 
 const SUPPORTED_PULL_REQUEST_ACTIONS = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
 
@@ -40,6 +42,8 @@ export interface CreateGitHubWebhookHandlerOptions {
   readonly store?: ReviewStateStore;
   readonly reviewRunner?: ReviewRunner;
   readonly installationClientFactory?: GitHubInstallationClientFactory;
+  readonly treeClient?: GitHubTreeClient;
+  readonly treeSummarizer?: TreeSummarizer;
   readonly env?: Pick<Env, 'DATABASE_PATH' | 'GITHUB_WEBHOOK_SECRET' | 'GITHUB_APP_ID' | 'GITHUB_APP_PRIVATE_KEY' | 'GITHUB_API_BASE_URL'>;
 }
 
@@ -85,7 +89,12 @@ interface ParsedFeedbackCommand {
 }
 
 export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOptions = {}): GitHubWebhookHandler {
-  const webhookSecret = options.webhookSecret ?? options.env?.GITHUB_WEBHOOK_SECRET ?? 'webhook-secret';
+  const webhookSecret = options.webhookSecret ?? options.env?.GITHUB_WEBHOOK_SECRET;
+
+  if (!webhookSecret) {
+    throw new Error('Webhook secret is required: provide webhookSecret or env.GITHUB_WEBHOOK_SECRET');
+  }
+
   const store = options.store ?? (options.env
     ? createReviewStateStore({ databasePath: options.env.DATABASE_PATH })
     : createReviewStateStore({ databasePath: ':memory:' }));
@@ -186,6 +195,23 @@ export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOp
         return {
           status: 'recorded',
           deliveryId: result.deliveryId,
+        };
+      }
+
+      if (payload.eventAction === 'issue_comment' && payload.indexRequested) {
+        const started = scheduleIndexBuild({
+          store,
+          installationClientFactory,
+          treeClient: options.treeClient,
+          treeSummarizer: options.treeSummarizer,
+          installationId: payload.installationId,
+          repository: payload.repository,
+          pullRequestNumber: payload.pullRequestNumber,
+        });
+
+        return {
+          status: started ? 'recorded' : 'ignored',
+          deliveryId: input.deliveryId,
         };
       }
 
@@ -325,6 +351,7 @@ function parseIssueCommentPayload(body: string): {
   interactionIntent?: 'explain' | 'summarize' | 'security' | 'rerun' | 'suppress';
   feedback?: ParsedFeedbackCommand;
   ignored?: true;
+  indexRequested?: true;
 } {
   let payload: IssueCommentWebhookPayload;
 
@@ -381,6 +408,7 @@ function parseIssueCommentPayload(body: string): {
       pullRequestNumber,
       ...(command.kind === 'review' && command.path ? { pathScope: command.path } : {}),
       ...(command.kind === 'rerun' ? { interactionIntent: 'rerun' as const } : {}),
+      ...(command.kind === 'index' ? { indexRequested: true as const } : {}),
     };
   }
 
@@ -416,4 +444,73 @@ function parseIssueCommentPayload(body: string): {
     pullRequestNumber,
     interactionIntent: commentIntent.intent,
   };
+}
+
+/**
+ * Schedule a background index build for the repository.
+ * Acknowledges immediately — the actual tree building happens async.
+ */
+function scheduleIndexBuild(input: {
+  readonly store: ReviewStateStore;
+  readonly installationClientFactory: GitHubInstallationClientFactory | null;
+  readonly treeClient?: GitHubTreeClient | undefined;
+  readonly treeSummarizer?: TreeSummarizer | undefined;
+  readonly installationId: number;
+  readonly repository: string;
+  readonly pullRequestNumber: number;
+}): boolean {
+  const {
+    store,
+    installationClientFactory,
+    treeClient,
+    treeSummarizer,
+    installationId,
+    repository,
+    pullRequestNumber,
+  } = input;
+
+  if (!treeClient || !treeSummarizer || !installationClientFactory) {
+    return false;
+  }
+
+  const { owner, repo } = splitRepository(repository);
+
+  void (async () => {
+    try {
+      const client = installationClientFactory.createInstallationClient(installationId);
+      const { headSha } = await client.getPullRequest({
+        repository,
+        pullRequestNumber,
+      });
+
+      store.upsertRepoIndex({
+        repository,
+        headSha,
+        treeJson: '{}',
+        nodeCount: 0,
+        status: 'building',
+      });
+
+      const { tree, nodeCount } = await buildRepoTree({
+        client: treeClient,
+        summarizer: treeSummarizer,
+        owner,
+        repo,
+        sha: headSha,
+      });
+
+      store.upsertRepoIndex({
+        repository,
+        headSha,
+        treeJson: JSON.stringify(tree),
+        nodeCount,
+        status: 'ready',
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Index build failed';
+      store.updateRepoIndexStatus(repository, 'failed', message);
+    }
+  })();
+
+  return true;
 }

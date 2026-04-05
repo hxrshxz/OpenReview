@@ -3,12 +3,18 @@ import { Octokit } from '@octokit/rest';
 
 import type { Env } from '../config/env.js';
 import { createInlineFindingPublisher } from './inline-publisher.js';
+import { severityBadge } from './formatting.js';
+import { splitRepository, normalizePrivateKey } from './utils.js';
 import { severityRank } from '../review/review-engine.js';
 import type { ReviewResult } from '../review/review-engine.js';
 import type { ReviewPublicationRecord, ReviewRunRecord, ReviewStateStore } from '../storage/sqlite.js';
 
 const SUMMARY_MARKER = '<!-- openreview:summary -->';
 const CHECK_RUN_NAME = 'OpenReview';
+
+const TRANSIENT_STATUS_CODES = [500, 502, 503];
+const PUBLISHER_MAX_RETRIES = 3;
+const PUBLISHER_BACKOFF_DELAYS = [1000, 2000, 4000];
 
 export interface GitHubPublisherClient {
   createCheckRun(input: {
@@ -170,18 +176,26 @@ export function createGitHubPublisher(options: CreateGitHubPublisherOptions): Gi
             output,
           })).id;
 
-      const summaryCommentId = publicationSource?.summaryCommentId
-        ? (await client.updateIssueComment({
-            repository: run.repository,
-            commentId: publicationSource.summaryCommentId,
-            body: summaryBody,
-          })).id
-        : await upsertStickyComment(client, run, summaryBody);
+      // Skip the PR comment entirely when there are zero findings and the review succeeded cleanly.
+      // The check run (green checkmark) is still posted above to prove the review ran.
+      // Do NOT skip for degraded/partial/failure outcomes — users need to know about issues.
+      const hasFindings = result.findings.length > 0;
+      const isCleanSuccess = !hasFindings && result.outcome === 'success' && publicationState.status === 'success';
+
+      const summaryCommentId = isCleanSuccess
+        ? (publicationSource?.summaryCommentId ?? undefined)
+        : publicationSource?.summaryCommentId
+          ? (await client.updateIssueComment({
+              repository: run.repository,
+              commentId: publicationSource.summaryCommentId,
+              body: summaryBody,
+            })).id
+          : await upsertStickyComment(client, run, summaryBody);
 
       return options.store.upsertReviewPublication({
         reviewRunId,
         checkRunId,
-        summaryCommentId,
+        ...(summaryCommentId ? { summaryCommentId } : {}),
         ...(inlinePublication ? { inlineCommentIds: inlinePublication.inlineComments.map((comment) => comment.commentId) } : {}),
         ...(inlinePublication?.diagnostics?.errorCode ? { inlineErrorCode: inlinePublication.diagnostics.errorCode } : {}),
       });
@@ -200,15 +214,17 @@ class OctokitPublisherClient implements GitHubPublisherClient {
     output: { title: string; summary: string; text: string };
   }): Promise<{ id: string }> {
     const { owner, repo } = splitRepository(input.repository);
-    const response = await this.octokit.rest.checks.create({
-      owner,
-      repo,
-      name: CHECK_RUN_NAME,
-      head_sha: input.headSha,
-      status: input.status,
-      ...(input.conclusion ? { conclusion: input.conclusion } : {}),
-      output: input.output,
-    });
+    const response = await withPublisherRetry(() =>
+      this.octokit.rest.checks.create({
+        owner,
+        repo,
+        name: CHECK_RUN_NAME,
+        head_sha: input.headSha,
+        status: input.status,
+        ...(input.conclusion ? { conclusion: input.conclusion } : {}),
+        output: input.output,
+      }),
+    );
 
     return { id: String(response.data.id) };
   }
@@ -221,28 +237,32 @@ class OctokitPublisherClient implements GitHubPublisherClient {
     output: { title: string; summary: string; text: string };
   }): Promise<{ id: string }> {
     const { owner, repo } = splitRepository(input.repository);
-    const response = await this.octokit.rest.checks.update({
-      owner,
-      repo,
-      check_run_id: Number(input.checkRunId),
-      status: input.status,
-      ...(input.conclusion ? { conclusion: input.conclusion } : {}),
-      output: input.output,
-    });
+    const response = await withPublisherRetry(() =>
+      this.octokit.rest.checks.update({
+        owner,
+        repo,
+        check_run_id: Number(input.checkRunId),
+        status: input.status,
+        ...(input.conclusion ? { conclusion: input.conclusion } : {}),
+        output: input.output,
+      }),
+    );
 
     return { id: String(response.data.id) };
   }
 
   async listIssueComments(input: { repository: string; issueNumber: number }): Promise<Array<{ id: string; body: string }>> {
     const { owner, repo } = splitRepository(input.repository);
-    const comments = await this.octokit.paginate(this.octokit.rest.issues.listComments, {
-      owner,
-      repo,
-      issue_number: input.issueNumber,
-      per_page: 100,
-    });
+    const comments = await withPublisherRetry(() =>
+      this.octokit.paginate(this.octokit.rest.issues.listComments, {
+        owner,
+        repo,
+        issue_number: input.issueNumber,
+        per_page: 100,
+      }),
+    );
 
-    return comments.map((comment) => ({
+    return comments.map((comment: { id: number; body?: string | null }) => ({
       id: String(comment.id),
       body: comment.body ?? '',
     }));
@@ -250,24 +270,28 @@ class OctokitPublisherClient implements GitHubPublisherClient {
 
   async createIssueComment(input: { repository: string; issueNumber: number; body: string }): Promise<{ id: string }> {
     const { owner, repo } = splitRepository(input.repository);
-    const response = await this.octokit.rest.issues.createComment({
-      owner,
-      repo,
-      issue_number: input.issueNumber,
-      body: input.body,
-    });
+    const response = await withPublisherRetry(() =>
+      this.octokit.rest.issues.createComment({
+        owner,
+        repo,
+        issue_number: input.issueNumber,
+        body: input.body,
+      }),
+    );
 
     return { id: String(response.data.id) };
   }
 
   async updateIssueComment(input: { repository: string; commentId: string; body: string }): Promise<{ id: string }> {
     const { owner, repo } = splitRepository(input.repository);
-    const response = await this.octokit.rest.issues.updateComment({
-      owner,
-      repo,
-      comment_id: Number(input.commentId),
-      body: input.body,
-    });
+    const response = await withPublisherRetry(() =>
+      this.octokit.rest.issues.updateComment({
+        owner,
+        repo,
+        comment_id: Number(input.commentId),
+        body: input.body,
+      }),
+    );
 
     return { id: String(response.data.id) };
   }
@@ -282,27 +306,31 @@ class OctokitPublisherClient implements GitHubPublisherClient {
     body: string;
   }): Promise<{ id: string }> {
     const { owner, repo } = splitRepository(input.repository);
-    const response = await this.octokit.rest.pulls.createReviewComment({
-      owner,
-      repo,
-      pull_number: input.pullRequestNumber,
-      commit_id: input.headSha,
-      path: input.path,
-      line: input.line,
-      side: input.side,
-      body: input.body,
-    });
+    const response = await withPublisherRetry(() =>
+      this.octokit.rest.pulls.createReviewComment({
+        owner,
+        repo,
+        pull_number: input.pullRequestNumber,
+        commit_id: input.headSha,
+        path: input.path,
+        line: input.line,
+        side: input.side,
+        body: input.body,
+      }),
+    );
 
     return { id: String(response.data.id) };
   }
 
   async deleteReviewComment(input: { repository: string; commentId: string }): Promise<void> {
     const { owner, repo } = splitRepository(input.repository);
-    await this.octokit.rest.pulls.deleteReviewComment({
-      owner,
-      repo,
-      comment_id: Number(input.commentId),
-    });
+    await withPublisherRetry(() =>
+      this.octokit.rest.pulls.deleteReviewComment({
+        owner,
+        repo,
+        comment_id: Number(input.commentId),
+      }),
+    );
   }
 }
 
@@ -341,16 +369,8 @@ async function upsertStickyComment(
   })).id;
 }
 
-function severityBadge(severity: string): string {
-  const colors: Record<string, string> = {
-    critical: 'b31a1a',
-    high: 'db6d28',
-    medium: 'dbab09',
-    low: '1a7f37',
-    nit: '656d76',
-  };
-  const color = colors[severity.toLowerCase()] ?? '656d76';
-  return `![${severity.toLowerCase()}](https://img.shields.io/badge/-${severity.toUpperCase()}-${color}?style=flat-square)`;
+function sanitizeTableCell(value: string): string {
+  return value.replace(/\|/g, '\\|').replace(/\n/g, '<br>');
 }
 
 function createInProgressOutput(run: ReviewRunRecord): { title: string; summary: string; text: string } {
@@ -438,7 +458,7 @@ function renderFindingsSection(result: ReviewResult): string {
 
   const blocks = sorted.map((finding) => {
     const lines = [
-      `${severityBadge(finding.severity)} \`${finding.path}:${finding.line}\` — **${finding.title}**`,
+      `${severityBadge(finding.severity)} \`${finding.path}:${finding.line}\` — **${finding.title.replace(/\*/g, '\\*')}**`,
       finding.body,
     ];
     const securityParts = [finding.owaspCategory, finding.cweId].filter(Boolean);
@@ -478,7 +498,7 @@ function renderOptionalSummarySections(result: ReviewResult): string {
       `| Lines | **+${result.prComplexity.totalAdditions}** / **-${result.prComplexity.totalDeletions}** |`,
       `| Concerns | **${result.prComplexity.concernCount}** |`,
       '',
-      `> ${result.prComplexity.verdict}`,
+      `> ${result.prComplexity.verdict.split('\n').join('\n> ')}`,
     );
   }
 
@@ -520,15 +540,15 @@ function renderDiagnosticsSection(
   }
 
   if (diagnostics?.message) {
-    rows.push(`| Message | ${diagnostics.message} |`);
+    rows.push(`| Message | ${sanitizeTableCell(diagnostics.message)} |`);
   }
 
   if (diagnostics?.warnings && diagnostics.warnings.length > 0) {
-    rows.push(`| Warnings | ${diagnostics.warnings.join('; ')} |`);
+    rows.push(`| Warnings | ${sanitizeTableCell(diagnostics.warnings.join('; '))} |`);
   }
 
   if (inlineDiagnosticsMessage) {
-    rows.push(`| Inline | ${inlineDiagnosticsMessage} |`);
+    rows.push(`| Inline | ${sanitizeTableCell(inlineDiagnosticsMessage)} |`);
   }
 
   if (rows.length === 0) {
@@ -592,16 +612,32 @@ function createMissingResultFallback(run: ReviewRunRecord): ReviewResult {
   };
 }
 
-function splitRepository(repository: string): { owner: string; repo: string } {
-  const [owner, repo] = repository.split('/');
-
-  if (!owner || !repo) {
-    throw new Error(`Invalid repository name: ${repository}`);
+function isTransientOctokitError(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null && 'status' in error) {
+    const status = (error as { status?: unknown }).status;
+    return typeof status === 'number' && TRANSIENT_STATUS_CODES.includes(status);
   }
-
-  return { owner, repo };
+  return false;
 }
 
-function normalizePrivateKey(value: string): string {
-  return value.includes('\\n') ? value.replace(/\\n/g, '\n') : value;
+async function withPublisherRetry<T>(fn: () => Promise<T>): Promise<T> {
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < PUBLISHER_MAX_RETRIES; attempt += 1) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+
+      if (!isTransientOctokitError(error)) {
+        throw error;
+      }
+
+      if (attempt < PUBLISHER_MAX_RETRIES - 1) {
+        await new Promise((resolve) => setTimeout(resolve, PUBLISHER_BACKOFF_DELAYS[attempt]));
+      }
+    }
+  }
+
+  throw lastError;
 }

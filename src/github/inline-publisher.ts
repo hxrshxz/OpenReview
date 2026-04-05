@@ -1,4 +1,5 @@
 import { mapFindingToDiff } from './diff-mapper.js';
+import { severityBadge } from './formatting.js';
 import { severityRank } from '../review/review-engine.js';
 import type { ReviewRequest, ReviewResult } from '../review/review-engine.js';
 
@@ -28,8 +29,9 @@ export interface InlineFindingPublisher {
     status: 'published' | 'partial';
     inlineComments: Array<{ commentId: string; path: string; line: number }>;
     unmappedFindings: Array<{ path: string; line: number; title: string }>;
+    failedComments: Array<{ path: string; line: number; title: string; error: string }>;
     diagnostics?: {
-      errorCode: 'INLINE_FINDING_UNMAPPED';
+      errorCode: 'INLINE_FINDING_UNMAPPED' | 'INLINE_COMMENT_FAILED';
       message: string;
     };
   }>;
@@ -42,6 +44,7 @@ export function createInlineFindingPublisher(options: {
     async publish(input) {
       const inlineComments: Array<{ commentId: string; path: string; line: number }> = [];
       const unmappedFindings: Array<{ path: string; line: number; title: string }> = [];
+      const failedComments: Array<{ path: string; line: number; title: string; error: string }> = [];
 
       const sorted = [...input.reviewResult.findings].sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
       const budgeted = input.maxComments ? sorted.slice(0, input.maxComments) : sorted;
@@ -58,31 +61,51 @@ export function createInlineFindingPublisher(options: {
           continue;
         }
 
-        const comment = await options.client.createReviewComment({
-          repository: input.repository,
-          pullRequestNumber: input.pullRequestNumber,
-          headSha: input.headSha,
-          path: mapped.path,
-          line: mapped.line,
-          side: mapped.side,
-          body: renderInlineFindingBody(finding),
-        });
+        try {
+          const comment = await options.client.createReviewComment({
+            repository: input.repository,
+            pullRequestNumber: input.pullRequestNumber,
+            headSha: input.headSha,
+            path: mapped.path,
+            line: mapped.line,
+            side: mapped.side,
+            body: renderInlineFindingBody(finding),
+          });
 
-        inlineComments.push({
-          commentId: comment.id,
-          path: mapped.path,
-          line: mapped.line,
-        });
+          inlineComments.push({
+            commentId: comment.id,
+            path: mapped.path,
+            line: mapped.line,
+          });
+        } catch (error) {
+          failedComments.push({
+            path: mapped.path,
+            line: mapped.line,
+            title: finding.title,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
 
-      if (unmappedFindings.length > 0) {
+      const hasDegradation = unmappedFindings.length > 0 || failedComments.length > 0;
+
+      if (hasDegradation) {
+        const messages: string[] = [];
+        if (unmappedFindings.length > 0) {
+          messages.push(`${unmappedFindings.length} finding(s) could not be mapped to the current pull request diff`);
+        }
+        if (failedComments.length > 0) {
+          messages.push(`${failedComments.length} inline comment(s) failed to publish`);
+        }
+
         return {
           status: 'partial',
           inlineComments,
           unmappedFindings,
+          failedComments,
           diagnostics: {
-            errorCode: 'INLINE_FINDING_UNMAPPED',
-            message: 'One or more findings could not be mapped to the current pull request diff.',
+            errorCode: failedComments.length > 0 ? 'INLINE_COMMENT_FAILED' : 'INLINE_FINDING_UNMAPPED',
+            message: messages.join('. ') + '.',
           },
         };
       }
@@ -91,21 +114,10 @@ export function createInlineFindingPublisher(options: {
         status: 'published',
         inlineComments,
         unmappedFindings,
+        failedComments,
       };
     },
   };
-}
-
-function severityBadge(severity: string): string {
-  const colors: Record<string, string> = {
-    critical: 'b31a1a',
-    high: 'db6d28',
-    medium: 'dbab09',
-    low: '1a7f37',
-    nit: '656d76',
-  };
-  const color = colors[severity.toLowerCase()] ?? '656d76';
-  return `![${severity.toLowerCase()}](https://img.shields.io/badge/-${severity.toUpperCase()}-${color}?style=flat-square)`;
 }
 
 function categoryBadge(finding: { owaspCategory?: string; cweId?: string }): string {
@@ -119,7 +131,7 @@ function renderInlineFindingBody(finding: ReviewResult['findings'][number]): str
   const lines = [
     `${severityBadge(finding.severity)}${categoryBadge(finding)}`,
     '',
-    `**${finding.title}**`,
+    `**${finding.title.replace(/\*/g, '\\*')}**`,
     '',
     finding.body,
   ];
@@ -130,7 +142,9 @@ function renderInlineFindingBody(finding: ReviewResult['findings'][number]): str
   }
 
   if (finding.confidence === 'high' && finding.suggestion) {
-    lines.push('', '```suggestion', finding.suggestion, '```');
+    const longestRun = (finding.suggestion.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0);
+    const fence = '`'.repeat(Math.max(3, longestRun + 1));
+    lines.push('', `${fence}suggestion`, finding.suggestion, fence);
   }
 
   if (finding.reproductionSteps) {

@@ -1,7 +1,11 @@
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 
+// TODO: Add @octokit/plugin-retry and @octokit/plugin-throttling for Octokit-level
+// resilience (automatic retries on 5xx and rate-limit throttling). Requires npm install.
+
 import type { Env } from '../config/env.js';
+import { splitRepository, normalizePrivateKey } from './utils.js';
 
 export interface PullRequestSummary {
   readonly title: string;
@@ -126,20 +130,6 @@ class OctokitInstallationClient implements GitHubInstallationClient {
       throw error;
     }
   }
-}
-
-function splitRepository(repository: string): { owner: string; repo: string } {
-  const [owner, repo] = repository.split('/');
-
-  if (!owner || !repo) {
-    throw new Error(`Invalid repository name: ${repository}`);
-  }
-
-  return { owner, repo };
-}
-
-function normalizePrivateKey(value: string): string {
-  return value.includes('\\n') ? value.replace(/\\n/g, '\n') : value;
 }
 
 function isNotFoundError(error: unknown): boolean {

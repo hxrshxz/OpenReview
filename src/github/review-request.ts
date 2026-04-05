@@ -5,8 +5,10 @@ import { loadGitHubReviewMemory } from '../review/review-memory.js';
 import { selectReviewMemoryContext } from '../review/review-memory-retrieval.js';
 import { parseReviewRequest, ReviewSchemaError } from '../review/schema.js';
 import type { ReviewRequest } from '../review/review-engine.js';
-import type { ReviewFeedbackRecord } from '../storage/sqlite.js';
+import type { ReviewFeedbackRecord, ReviewStateStore } from '../storage/sqlite.js';
 import { loadRepoReviewConfig } from './repo-config.js';
+import { truncateDiff } from '../shared/diff-utils.js';
+import { retrieveRelevantContext } from '../indexing/index-retrieval.js';
 
 const MAX_CHANGED_FILES = 100;
 const MAX_DIFF_CHARACTERS = 150_000;
@@ -31,6 +33,7 @@ export interface BuildGitHubReviewRequestInput {
   readonly pathScope?: string;
   readonly interactionIntent?: PullRequestCommentIntentName;
   readonly triggerSource?: 'automatic' | 'command';
+  readonly store?: ReviewStateStore;
 }
 
 export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestInput): Promise<ReviewRequest> {
@@ -72,13 +75,23 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
     const filteredFiles = files.filter((file) => isRepoPathIncluded(file.path, effectivePolicy));
     const maxFiles = effectivePolicy?.limits?.maxFiles ?? MAX_CHANGED_FILES;
     const maxDiffLines = effectivePolicy?.limits?.maxDiffLines ?? MAX_DIFF_LINES;
-    const truncatedDiff = truncateDiff(diff.slice(0, MAX_DIFF_CHARACTERS), maxDiffLines);
+    const truncateResult = truncateDiff(diff.slice(0, MAX_DIFF_CHARACTERS), maxDiffLines);
     const selectedMemoryContext = memoryContext
       ? selectReviewMemoryContext({
           memoryContext,
           activeHeadSha: pullRequest.headSha,
           files: filteredFiles,
-          diff: truncatedDiff,
+          diff: truncateResult.diff,
+        })
+      : undefined;
+
+    // Load codebase context (opt-in: only when a repo index exists)
+    const codebaseContext = input.store
+      ? buildCodebaseContext({
+          store: input.store,
+          repository: input.repository,
+          headSha: pullRequest.headSha,
+          changedPaths: filteredFiles.map((f) => f.path),
         })
       : undefined;
 
@@ -88,7 +101,8 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
       headSha: pullRequest.headSha,
       title: pullRequest.title,
       body: pullRequest.body,
-      diff: truncatedDiff,
+      diff: truncateResult.diff,
+      diffTruncated: truncateResult.truncated,
       files: filteredFiles.slice(0, maxFiles).map((file) => ({
         path: file.path,
         additions: file.additions,
@@ -105,6 +119,7 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
           }
         : {}),
       ...(selectedMemoryContext ? { memoryContext: selectedMemoryContext } : {}),
+      ...(codebaseContext ? { codebaseContext } : {}),
     });
   } catch (error) {
     if (error instanceof GitHubReviewRequestError) {
@@ -121,11 +136,6 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
 
     throw new GitHubReviewRequestError('GITHUB_PR_CONTEXT_FAILED', 'Failed to build the GitHub review request');
   }
-}
-
-function truncateDiff(diff: string, maxLines: number): string {
-  const lines = diff.split('\n');
-  return lines.slice(0, maxLines).join('\n');
 }
 
 function toReviewPolicy(config: RepoReviewConfig) {
@@ -181,5 +191,34 @@ function buildFeedbackContext(feedback: readonly ReviewFeedbackRecord[] | undefi
       ...(typeof entry.findingLine === 'number' ? { findingLine: entry.findingLine } : {}),
       ...(entry.findingFingerprint ? { findingFingerprint: entry.findingFingerprint } : {}),
     })),
+  };
+}
+
+/**
+ * Load codebase context from the repo index (opt-in).
+ * Returns undefined if no index exists for this repository.
+ */
+function buildCodebaseContext(input: {
+  readonly store: ReviewStateStore;
+  readonly repository: string;
+  readonly headSha: string;
+  readonly changedPaths: readonly string[];
+}): ReviewRequest['codebaseContext'] | undefined {
+  const indexRecord = input.store.findRepoIndex(input.repository);
+  if (!indexRecord) return undefined;
+
+  const result = retrieveRelevantContext({
+    indexRecord,
+    changedPaths: input.changedPaths,
+    currentHeadSha: input.headSha,
+  });
+
+  if (result.indexStatus === 'missing') return undefined;
+
+  return {
+    repository: input.repository,
+    headSha: result.headSha,
+    relevantNodes: result.relevantNodes,
+    indexStatus: result.indexStatus,
   };
 }
