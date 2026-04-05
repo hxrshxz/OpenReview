@@ -120,7 +120,7 @@ describe('openrouter provider contracts', () => {
     expect(body.messages).toEqual([
       expect.objectContaining({
         role: 'system',
-        content: expect.stringContaining('Return exactly one JSON object'),
+        content: expect.stringContaining('You are OpenReview, a senior code reviewer'),
       }),
       expect.objectContaining({
         role: 'user',

@@ -1,5 +1,7 @@
 import { loadEnv, type Env } from '../../src/config/env.js';
 
+export const TEST_ADMIN_TOKEN = 'test-admin-token';
+
 export function makeTestEnv(overrides: Partial<Env> = {}): Env {
   return loadEnv({
     NODE_ENV: overrides.NODE_ENV ?? 'test',
@@ -23,5 +25,6 @@ export function makeTestEnv(overrides: Partial<Env> = {}): Env {
     ANTHROPIC_API_KEY: overrides.ANTHROPIC_API_KEY ?? 'anthropic-test-secret',
     ANTHROPIC_MODEL: overrides.ANTHROPIC_MODEL ?? 'claude-3-5-sonnet-latest',
     ANTHROPIC_VERSION: overrides.ANTHROPIC_VERSION ?? '2023-06-01',
+    ADMIN_TOKEN: overrides.ADMIN_TOKEN ?? TEST_ADMIN_TOKEN,
   });
 }

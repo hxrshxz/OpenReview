@@ -347,6 +347,123 @@ describe('github webhook handler slice contract', () => {
     );
   });
 
+  it('ignores /openreview index when index builders are not configured', async () => {
+    store = createReviewStateStore({ databasePath: ':memory:' });
+    const reviewRunner = {
+      schedulePullRequestReview: vi.fn(),
+    };
+    const installationClientFactory = {
+      createInstallationClient: vi.fn(),
+    };
+    const handler = createGitHubWebhookHandler({
+      webhookSecret: secret,
+      store,
+      reviewRunner,
+      installationClientFactory,
+    });
+    const commentPayload = JSON.stringify({
+      action: 'created',
+      installation: { id: 7 },
+      repository: { full_name: 'octo-org/openreview-fixtures' },
+      issue: {
+        number: 42,
+        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+      },
+      comment: {
+        body: '/openreview index',
+      },
+    });
+
+    await expect(
+      handler.handleDelivery({
+        deliveryId: 'delivery-index-ignore-001',
+        eventName: 'issue_comment',
+        signature: sign(commentPayload),
+        body: commentPayload,
+      }),
+    ).resolves.toEqual({
+      status: 'ignored',
+      deliveryId: 'delivery-index-ignore-001',
+    });
+
+    expect(installationClientFactory.createInstallationClient).not.toHaveBeenCalled();
+    expect(store.findRepoIndex('octo-org/openreview-fixtures')).toBeNull();
+  });
+
+  it('stores the resolved pull request head SHA when /openreview index is configured', async () => {
+    store = createReviewStateStore({ databasePath: ':memory:' });
+    const reviewRunner = {
+      schedulePullRequestReview: vi.fn(),
+    };
+    const installationClientFactory = {
+      createInstallationClient: vi.fn().mockReturnValue({
+        getPullRequest: vi.fn().mockResolvedValue({
+          headSha: 'resolved-index-sha-123',
+        }),
+      }),
+    };
+    const treeClient = {
+      getTree: vi.fn().mockResolvedValue([
+        { path: 'src/index.ts', type: 'blob', size: 12 },
+      ]),
+      getFileContent: vi.fn().mockResolvedValue('export const value = 1;'),
+    };
+    const treeSummarizer = {
+      summarizeFile: vi.fn().mockResolvedValue('Entry point'),
+      summarizeDirectory: vi.fn().mockResolvedValue('Source directory'),
+    };
+    const handler = createGitHubWebhookHandler({
+      webhookSecret: secret,
+      store,
+      reviewRunner,
+      installationClientFactory,
+      treeClient,
+      treeSummarizer,
+    });
+    const commentPayload = JSON.stringify({
+      action: 'created',
+      installation: { id: 7 },
+      repository: { full_name: 'octo-org/openreview-fixtures' },
+      issue: {
+        number: 42,
+        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+      },
+      comment: {
+        body: '/openreview index',
+      },
+    });
+
+    await expect(
+      handler.handleDelivery({
+        deliveryId: 'delivery-index-ready-002',
+        eventName: 'issue_comment',
+        signature: sign(commentPayload),
+        body: commentPayload,
+      }),
+    ).resolves.toEqual({
+      status: 'recorded',
+      deliveryId: 'delivery-index-ready-002',
+    });
+
+    await vi.waitFor(() => {
+      expect(store.findRepoIndex('octo-org/openreview-fixtures')).toEqual(
+        expect.objectContaining({
+          repository: 'octo-org/openreview-fixtures',
+          headSha: 'resolved-index-sha-123',
+          status: 'ready',
+        }),
+      );
+    });
+
+    expect(treeClient.getTree).toHaveBeenCalledWith('octo-org', 'openreview-fixtures', 'resolved-index-sha-123');
+    expect(treeClient.getFileContent).toHaveBeenCalledWith(
+      'octo-org',
+      'openreview-fixtures',
+      'src/index.ts',
+      'resolved-index-sha-123',
+    );
+  });
+
   it('ignores ordinary discussion comments that mention review keywords without clearly directing the bot', async () => {
     store = createReviewStateStore({ databasePath: ':memory:' });
     const reviewRunner = {

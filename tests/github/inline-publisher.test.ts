@@ -55,6 +55,7 @@ describe('inline publisher contracts', () => {
         },
       ],
       unmappedFindings: [],
+      failedComments: [],
     });
     expect(client.createReviewComment).toHaveBeenCalledTimes(1);
   });
@@ -111,9 +112,10 @@ describe('inline publisher contracts', () => {
           title: 'Finding line is outside the current diff hunk',
         },
       ],
+      failedComments: [],
       diagnostics: {
         errorCode: 'INLINE_FINDING_UNMAPPED',
-        message: 'One or more findings could not be mapped to the current pull request diff.',
+        message: '1 finding(s) could not be mapped to the current pull request diff.',
       },
     });
     expect(client.createReviewComment).not.toHaveBeenCalled();

@@ -39,7 +39,7 @@ describe('review memory contracts', () => {
         expect.objectContaining({ path: 'tsconfig.json', title: 'TypeScript config' }),
       ],
       diagnostics: {
-        candidateCount: 5,
+        candidateCount: 3,
         sourceCount: 3,
       },
     });

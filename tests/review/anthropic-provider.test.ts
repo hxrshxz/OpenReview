@@ -121,7 +121,7 @@ describe('anthropic provider contracts', () => {
 
     expect(body.model).toBe(env.ANTHROPIC_MODEL);
     expect(body.max_tokens).toBeGreaterThan(0);
-    expect(body.system).toContain('Return exactly one JSON object');
+    expect(body.system).toContain('You are OpenReview, a senior code reviewer');
     expect(body.messages).toEqual([
       expect.objectContaining({
         role: 'user',

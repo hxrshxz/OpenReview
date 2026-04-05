@@ -64,7 +64,7 @@ describe('review memory retrieval contracts', () => {
     );
   });
 
-  it('marks retrieval as stale when the active head SHA differs from the memory head SHA', () => {
+  it('marks retrieval as stale when the active head SHA differs from the memory head SHA and returns degraded sources', () => {
     const selected = selectReviewMemoryContext({
       memoryContext,
       activeHeadSha: 'def789ghi000',
@@ -72,11 +72,14 @@ describe('review memory retrieval contracts', () => {
       diff: '@@ -1,2 +1,4 @@\n- verify(signature)\n+ verifySignature(signature, rawBody)\n',
     });
 
-    expect(selected.selectedSources).toEqual([]);
+    expect(selected.selectedSources).toEqual([
+      expect.objectContaining({ path: 'README.md' }),
+      expect.objectContaining({ path: 'docs/architecture.md' }),
+    ]);
     expect(selected.diagnostics).toEqual(
       expect.objectContaining({
         selectionStatus: 'stale',
-        selectedSourceCount: 0,
+        selectedSourceCount: 2,
         activeHeadSha: 'def789ghi000',
       }),
     );
