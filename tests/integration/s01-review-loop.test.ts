@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { GitHubWebhookError } from '../../src/github/webhook-handler.js';
 import { buildApp } from '../../src/http/app.js';
+import { ReviewRunnerError } from '../../src/jobs/review-runner.js';
 import { buildServerRuntime, type ServerRuntime } from '../../src/http/server.js';
 import { makeTestEnv } from '../support/env.js';
 
@@ -80,6 +82,72 @@ describe('S01 review loop integration shell', () => {
       expect(response.json()).toEqual({
         parsedBody: { action: 'opened', deliveryId: '123' },
         rawBody: '{"action":"opened","deliveryId":"123"}',
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('maps typed webhook request errors to 400 responses', async () => {
+    const body = createWebhookBody('typed-client-error-sha');
+    const env = makeTestEnv();
+    const app = await buildApp({
+      env,
+      githubWebhookHandler: {
+        handleDelivery: vi.fn().mockRejectedValue(new GitHubWebhookError('INVALID_WEBHOOK_PAYLOAD', 'Webhook payload was missing required issue_comment fields')),
+      },
+    });
+
+    try {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/webhooks/github',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': 'pull_request',
+          'x-github-delivery': 'delivery-client-error-001',
+          'x-hub-signature-256': sign(env.GITHUB_WEBHOOK_SECRET, body),
+        },
+        payload: body,
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({
+        error: 'Bad Request',
+        message: 'Webhook payload was missing required issue_comment fields',
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('keeps review pipeline failures as 500 responses', async () => {
+    const body = createWebhookBody('typed-server-error-sha');
+    const env = makeTestEnv();
+    const app = await buildApp({
+      env,
+      githubWebhookHandler: {
+        handleDelivery: vi.fn().mockRejectedValue(new ReviewRunnerError('GITHUB_PR_CONTEXT_FAILED', 'Failed to build the GitHub review request')),
+      },
+    });
+
+    try {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/webhooks/github',
+        headers: {
+          'content-type': 'application/json',
+          'x-github-event': 'pull_request',
+          'x-github-delivery': 'delivery-server-error-001',
+          'x-hub-signature-256': sign(env.GITHUB_WEBHOOK_SECRET, body),
+        },
+        payload: body,
+      });
+
+      expect(response.statusCode).toBe(500);
+      expect(response.json()).toEqual({
+        error: 'Internal Server Error',
+        message: 'Failed to build the GitHub review request',
       });
     } finally {
       await app.close();

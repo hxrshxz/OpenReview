@@ -4,6 +4,8 @@ import { buildServerRuntime, type ServerRuntime } from '../../src/http/server.js
 import { createReviewStateStore, type ReviewStateStore } from '../../src/storage/sqlite.js';
 import { makeTestEnv } from '../support/env.js';
 
+const adminHeaders = { authorization: `Bearer test-admin-token` };
+
 describe('M004 S03 admin dashboard', () => {
   const runtimes: ServerRuntime[] = [];
   const stores: ReviewStateStore[] = [];
@@ -27,7 +29,7 @@ describe('M004 S03 admin dashboard', () => {
     const runtime = await buildServerRuntime({ env, store });
     runtimes.push(runtime);
 
-    const html = await runtime.app.inject({ method: 'GET', url: '/admin' });
+    const html = await runtime.app.inject({ method: 'GET', url: '/admin', headers: adminHeaders });
     expect(html.statusCode).toBe(200);
     expect(html.body).toContain('OpenReview Admin');
     expect(html.body).toContain('provider:');
@@ -36,7 +38,7 @@ describe('M004 S03 admin dashboard', () => {
     expect(html.body).not.toContain('anthropic-test-secret');
     expect(html.body).not.toContain('BEGIN PRIVATE KEY');
 
-    const overview = await runtime.app.inject({ method: 'GET', url: '/admin/api/overview' });
+    const overview = await runtime.app.inject({ method: 'GET', url: '/admin/api/overview', headers: adminHeaders });
     expect(overview.statusCode).toBe(200);
     expect(overview.json()).toEqual(
       expect.objectContaining({

@@ -6,7 +6,7 @@ import { runOpenReviewCli } from '../../src/cli/main.js';
 import { buildServerRuntime, type ServerRuntime } from '../../src/http/server.js';
 import { startPlatformFixtureServer, type PlatformFixtureServer } from '../../scripts/support/platform-fixture-server.js';
 import { createGitFixtureRepo, type GitFixtureRepo } from '../support/git-fixture.js';
-import { makeTestEnv } from '../support/env.js';
+import { makeTestEnv, TEST_ADMIN_TOKEN } from '../support/env.js';
 
 function sign(secret: string, body: string): string {
   return `sha256=${crypto.createHmac('sha256', secret).update(body).digest('hex')}`;
@@ -126,7 +126,7 @@ describe('M003 S04 final multi-provider deployment proof', () => {
       const ready = await runtime.app.inject({ method: 'GET', url: '/readyz' });
       expect(ready.statusCode).toBe(200);
 
-      const config = await runtime.app.inject({ method: 'GET', url: '/configz' });
+      const config = await runtime.app.inject({ method: 'GET', url: '/configz', headers: { authorization: `Bearer ${TEST_ADMIN_TOKEN}` } });
       expect(config.statusCode).toBe(200);
       expect(config.body).toContain(`"selected":"${profile.env.OPENREVIEW_PROVIDER}"`);
       expect(config.body).not.toContain('or-test-secret');

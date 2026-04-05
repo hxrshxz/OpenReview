@@ -11,7 +11,7 @@ import { runOpenReviewCli } from '../../src/cli/main.js';
 import { buildServerRuntime, type ServerRuntime } from '../../src/http/server.js';
 import { createReviewEngine } from '../../src/review/review-engine.js';
 import { createGitFixtureRepo, type GitFixtureRepo } from '../support/git-fixture.js';
-import { makeTestEnv } from '../support/env.js';
+import { makeTestEnv, TEST_ADMIN_TOKEN } from '../support/env.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -163,12 +163,12 @@ describe('M004 S04 expansion assembly', () => {
       }),
     );
 
-    const admin = await runtime.app.inject({ method: 'GET', url: '/admin' });
+    const admin = await runtime.app.inject({ method: 'GET', url: '/admin', headers: { authorization: `Bearer ${TEST_ADMIN_TOKEN}` } });
     expect(admin.statusCode).toBe(200);
     expect(admin.body).toContain('OpenReview Admin');
     expect(admin.body).toContain('memory: hit');
 
-    const overview = await runtime.app.inject({ method: 'GET', url: '/admin/api/overview' });
+    const overview = await runtime.app.inject({ method: 'GET', url: '/admin/api/overview', headers: { authorization: `Bearer ${TEST_ADMIN_TOKEN}` } });
     expect(overview.statusCode).toBe(200);
     expect(overview.json()).toEqual(
       expect.objectContaining({

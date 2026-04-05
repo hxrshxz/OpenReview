@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { startServer, type ServerRuntime } from '../../src/http/server.js';
-import { makeTestEnv } from '../support/env.js';
+import { makeTestEnv, TEST_ADMIN_TOKEN } from '../support/env.js';
 
 describe('M003 S03 self-host operational contracts', () => {
   const runtimes: ServerRuntime[] = [];
@@ -50,7 +50,7 @@ describe('M003 S03 self-host operational contracts', () => {
       },
     });
 
-    const config = await fetch(`http://127.0.0.1:${env.PORT}/configz`);
+    const config = await fetch(`http://127.0.0.1:${env.PORT}/configz`, { headers: { authorization: `Bearer ${TEST_ADMIN_TOKEN}` } });
     expect(config.status).toBe(200);
     const body = await config.text();
     expect(body).toContain('"selected":"anthropic"');

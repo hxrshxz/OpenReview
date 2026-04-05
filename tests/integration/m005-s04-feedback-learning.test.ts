@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { buildServerRuntime } from '../../src/http/server.js';
 import type { ReviewEngine, ReviewResult } from '../../src/review/review-engine.js';
-import { makeTestEnv } from '../support/env.js';
+import { makeTestEnv, TEST_ADMIN_TOKEN } from '../support/env.js';
 
 function sign(secret: string, body: string): string {
   return `sha256=${crypto.createHmac('sha256', secret).update(body).digest('hex')}`;
@@ -139,7 +139,7 @@ describe('M005/S04 feedback learning contracts', () => {
       expect(reviewResponse.statusCode).toBe(202);
       expect(reviewEngine.review).toHaveBeenCalledTimes(1);
 
-      const overview = await runtime.app.inject({ method: 'GET', url: '/admin/api/overview' });
+      const overview = await runtime.app.inject({ method: 'GET', url: '/admin/api/overview', headers: { authorization: `Bearer ${TEST_ADMIN_TOKEN}` } });
       expect(overview.statusCode).toBe(200);
       expect(overview.json()).toEqual(
         expect.objectContaining({
@@ -155,7 +155,7 @@ describe('M005/S04 feedback learning contracts', () => {
         }),
       );
 
-      const adminHtml = await runtime.app.inject({ method: 'GET', url: '/admin' });
+      const adminHtml = await runtime.app.inject({ method: 'GET', url: '/admin', headers: { authorization: `Bearer ${TEST_ADMIN_TOKEN}` } });
       expect(adminHtml.statusCode).toBe(200);
       expect(adminHtml.body).toContain('Recent feedback');
       expect(adminHtml.body).toContain('false_positive');
@@ -250,7 +250,7 @@ describe('M005/S04 feedback learning contracts', () => {
       expect(installationClientFactory.createInstallationClient).not.toHaveBeenCalled();
       expect(reviewEngine.review).not.toHaveBeenCalled();
 
-      const overview = await runtime.app.inject({ method: 'GET', url: '/admin/api/overview' });
+      const overview = await runtime.app.inject({ method: 'GET', url: '/admin/api/overview', headers: { authorization: `Bearer ${TEST_ADMIN_TOKEN}` } });
       expect(overview.json()).toEqual(
         expect.objectContaining({
           recentFeedback: [
