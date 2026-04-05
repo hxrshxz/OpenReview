@@ -1,5 +1,7 @@
 import type { ReviewResult, ReviewMemoryContext } from '../review/review-engine.js';
 import { severityRank } from '../review/review-engine.js';
+import pc from 'picocolors';
+import { severityBadge, outcomeLabel, styledBox, dim, bold, heading, location, SYM } from './ui/theme.js';
 
 type ReviewRenderTarget = {
   mode: 'staged' | 'worktree' | 'committed' | 'all' | 'branch';
@@ -36,82 +38,95 @@ function renderTextReviewResult(
   result: ReviewResult,
   options: { memoryContext?: ReviewMemoryContext },
 ): string {
-  const lines = [
-    `OpenReview — ${result.outcome}`,
-    '',
-    result.summary,
-    '',
-  ];
+  const lines: string[] = [];
 
+  // ── Header box ─────────────────────────────────
+  const headerLines: string[] = [];
+  headerLines.push(`Outcome: ${outcomeLabel(result.outcome)}`);
+  if (result.prComplexity) {
+    const c = result.prComplexity;
+    headerLines.push(
+      `Files: ${bold(String(c.fileCount))} | ${pc.green(`+${c.totalAdditions}`)} / ${pc.red(`-${c.totalDeletions}`)} | Concerns: ${bold(String(c.concernCount))}`,
+    );
+    headerLines.push(dim(c.verdict));
+  }
+  lines.push(styledBox(headerLines.join('\n'), 'OpenReview'));
+  lines.push('');
+
+  // ── Summary ────────────────────────────────────
+  lines.push(result.summary);
+  lines.push('');
+
+  // ── Walkthrough ────────────────────────────────
   if (result.walkthroughSummary) {
-    lines.push('Walkthrough Summary:');
+    lines.push(heading('Walkthrough Summary:'));
     lines.push(result.walkthroughSummary);
     lines.push('');
   }
 
+  // ── Risk summary ───────────────────────────────
   if (result.riskSummary) {
-    lines.push('Risk Summary:');
+    lines.push(heading('Risk Summary:'));
     lines.push(result.riskSummary);
     lines.push('');
   }
 
-  if (result.prComplexity) {
-    lines.push('PR Complexity:');
-    lines.push(`  Files: ${result.prComplexity.fileCount} | +${result.prComplexity.totalAdditions} / -${result.prComplexity.totalDeletions} | Concerns: ${result.prComplexity.concernCount}`);
-    lines.push(`  ${result.prComplexity.verdict}`);
-    lines.push('');
-  }
-
+  // ── Findings ───────────────────────────────────
   if (result.findings.length > 0) {
-    lines.push('Findings:');
-    const sorted = [...result.findings].sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
+    const sorted = [...result.findings].sort(
+      (a, b) => severityRank[a.severity] - severityRank[b.severity],
+    );
     for (const finding of sorted) {
-      lines.push(`- [${finding.severity.toUpperCase()}] ${finding.path}:${finding.line} — ${finding.title}`);
+      const badge = severityBadge(finding.severity);
+      const loc = location(finding.path, finding.line);
+      lines.push(`${badge}  ${loc} ${dim('—')} ${bold(finding.title)}`);
       lines.push(`  ${finding.body}`);
       if (finding.reproductionSteps) {
-        lines.push(`  Repro: ${finding.reproductionSteps}`);
+        lines.push(`  ${dim('Repro:')} ${finding.reproductionSteps}`);
       }
       if (finding.owaspCategory) {
-        lines.push(`  OWASP: ${finding.owaspCategory}`);
+        lines.push(`  ${dim('OWASP:')} ${finding.owaspCategory}`);
       }
       if (finding.cweId) {
-        lines.push(`  CWE: ${finding.cweId}`);
+        lines.push(`  ${dim('CWE:')} ${finding.cweId}`);
       }
+      lines.push('');
     }
-    lines.push('');
   }
 
+  // ── Memory diagnostics ─────────────────────────
   if (options.memoryContext) {
-    lines.push('Memory:');
+    lines.push(dim('Memory:'));
     if (options.memoryContext.diagnostics?.selectionStatus) {
-      lines.push(`- selection: ${options.memoryContext.diagnostics.selectionStatus}`);
+      lines.push(dim(`  selection: ${options.memoryContext.diagnostics.selectionStatus}`));
     }
     if (typeof options.memoryContext.diagnostics?.selectedSourceCount === 'number') {
-      lines.push(`- selectedSources: ${options.memoryContext.diagnostics.selectedSourceCount}`);
+      lines.push(dim(`  selectedSources: ${options.memoryContext.diagnostics.selectedSourceCount}`));
     }
     if (options.memoryContext.diagnostics?.reason) {
-      lines.push(`- reason: ${options.memoryContext.diagnostics.reason}`);
+      lines.push(dim(`  reason: ${options.memoryContext.diagnostics.reason}`));
     }
     lines.push('');
   }
 
+  // ── Diagnostics ────────────────────────────────
   if (result.diagnostics) {
-    lines.push('Diagnostics:');
+    lines.push(dim('Diagnostics:'));
     if (result.diagnostics.errorCode) {
-      lines.push(`- errorCode: ${result.diagnostics.errorCode}`);
+      lines.push(dim(`  errorCode: ${result.diagnostics.errorCode}`));
     }
     if (result.diagnostics.message) {
-      lines.push(`- message: ${result.diagnostics.message}`);
+      lines.push(dim(`  message: ${result.diagnostics.message}`));
     }
     if (result.diagnostics.provider) {
-      lines.push(`- provider: ${result.diagnostics.provider}`);
+      lines.push(dim(`  provider: ${result.diagnostics.provider}`));
     }
     if (result.diagnostics.model) {
-      lines.push(`- model: ${result.diagnostics.model}`);
+      lines.push(dim(`  model: ${result.diagnostics.model}`));
     }
     if (result.diagnostics.warnings) {
       for (const warning of result.diagnostics.warnings) {
-        lines.push(`- warning: ${warning}`);
+        lines.push(pc.yellow(`  ${SYM.triangle} warning: ${warning}`));
       }
     }
   }

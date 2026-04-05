@@ -1,3 +1,5 @@
+import { spinner } from '@clack/prompts';
+
 import { loadEnv, type Env } from '../../config/env.js';
 import { createReviewProviderFromEnv } from '../../review/provider-factory.js';
 import { createReviewEngine, type ReviewEngine } from '../../review/review-engine.js';
@@ -24,7 +26,19 @@ export async function runReviewCommand(
     target: parsed.target,
     ...(parsed.cwd ? { cwd: parsed.cwd } : {}),
   });
-  const result = await reviewEngine.review(request);
+  const useSpinner = (!parsed.format || parsed.format === 'text') && process.stdout.isTTY === true;
+  const s = useSpinner ? spinner() : undefined;
+  s?.start('Analyzing changes...');
+
+  let result;
+  try {
+    result = await reviewEngine.review(request);
+    const n = result.findings.length;
+    s?.stop(`Found ${n} ${n === 1 ? 'finding' : 'findings'}`);
+  } catch (error) {
+    s?.error('Review failed');
+    throw error;
+  }
 
   return {
     exitCode: result.outcome === 'failure' ? 1 : 0,
