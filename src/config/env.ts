@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { assertNever } from '../shared/type-utils.js';
 
 export const reviewProviders = ['openrouter', 'openai-compatible', 'anthropic', 'gemini', 'openai', 'ollama', 'lm-studio', 'llamacpp', 'bedrock', 'vertex', 'copilot'] as const;
 export type ReviewProviderName = (typeof reviewProviders)[number];
@@ -52,6 +53,8 @@ const envSchema = z
     // GitHub Copilot
     GITHUB_TOKEN: z.string().optional(),
     COPILOT_MODEL: z.string().optional(),
+    // Admin authentication
+    ADMIN_TOKEN: z.string().optional(),
   })
   .superRefine((value, context) => {
     requireUrl(context, ['GITHUB_API_BASE_URL'], value.GITHUB_API_BASE_URL, 'GITHUB_API_BASE_URL is required');
@@ -174,7 +177,14 @@ function requireUrl(
   }
 
   try {
-    new URL(value);
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path,
+        message: `${path[0]} must use http:// or https:// protocol`,
+      });
+    }
   } catch {
     context.addIssue({
       code: z.ZodIssueCode.custom,
@@ -182,8 +192,4 @@ function requireUrl(
       message: `${path[0]} must be a valid URL`,
     });
   }
-}
-
-function assertNever(value: never): never {
-  throw new Error(`Unsupported review provider: ${String(value)}`);
 }

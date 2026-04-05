@@ -4,6 +4,7 @@ export interface LogFields {
 
 export interface Logger {
   info(event: string, fields?: LogFields): void;
+  warn(event: string, fields?: LogFields): void;
   error(event: string, fields?: LogFields): void;
 }
 
@@ -14,13 +15,16 @@ export function createLogger(options: { now?: () => Date } = {}): Logger {
     info(event, fields) {
       write('info', event, fields, now);
     },
+    warn(event, fields) {
+      write('warn', event, fields, now);
+    },
     error(event, fields) {
       write('error', event, fields, now);
     },
   };
 }
 
-function write(level: 'info' | 'error', event: string, fields: LogFields | undefined, now: () => Date) {
+function write(level: 'info' | 'warn' | 'error', event: string, fields: LogFields | undefined, now: () => Date) {
   const payload = {
     timestamp: now().toISOString(),
     level,
@@ -29,7 +33,7 @@ function write(level: 'info' | 'error', event: string, fields: LogFields | undef
   };
 
   const line = JSON.stringify(payload);
-  if (level === 'error') {
+  if (level === 'error' || level === 'warn') {
     process.stderr.write(`${line}\n`);
     return;
   }

@@ -5,6 +5,7 @@ import { selectReviewMemoryContext } from '../review/review-memory-retrieval.js'
 import { parseReviewRequest } from '../review/schema.js';
 import type { ReviewRequest } from '../review/review-engine.js';
 import { collectLocalGitDiff, type LocalDiffTarget } from './git-diff.js';
+import { truncateDiff } from '../shared/diff-utils.js';
 
 const MAX_DIFF_LINES = 4_000;
 const MAX_CHANGED_FILES = 100;
@@ -28,13 +29,13 @@ export async function buildLocalReviewRequest(input: {
   const filteredFiles = collected.files.filter((file) => isRepoPathIncluded(file.path, repoConfig));
   const maxFiles = repoConfig?.limits?.maxFiles ?? MAX_CHANGED_FILES;
   const maxDiffLines = repoConfig?.limits?.maxDiffLines ?? MAX_DIFF_LINES;
-  const truncatedDiff = truncateDiff(collected.diff, maxDiffLines);
+  const truncateResult = truncateDiff(collected.diff, maxDiffLines);
   const selectedMemoryContext = memoryContext
     ? selectReviewMemoryContext({
         memoryContext,
         activeHeadSha: collected.headSha,
         files: filteredFiles,
-        diff: truncatedDiff,
+        diff: truncateResult.diff,
       })
     : undefined;
 
@@ -44,13 +45,10 @@ export async function buildLocalReviewRequest(input: {
     headSha: collected.headSha,
     title: collected.title,
     body: collected.body,
-    diff: truncatedDiff,
+    diff: truncateResult.diff,
+    diffTruncated: truncateResult.truncated,
     files: filteredFiles.slice(0, maxFiles),
     ...(repoConfig ? { reviewPolicy: repoConfig } : {}),
     ...(selectedMemoryContext ? { memoryContext: selectedMemoryContext } : {}),
   });
-}
-
-function truncateDiff(diff: string, maxLines: number): string {
-  return diff.split('\n').slice(0, maxLines).join('\n');
 }

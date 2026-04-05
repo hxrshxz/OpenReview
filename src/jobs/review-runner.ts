@@ -1,7 +1,14 @@
 import type { GitHubInstallationClientFactory } from '../github/app-client.js';
 import { buildGitHubReviewRequest, GitHubReviewRequestError } from '../github/review-request.js';
-import type { ReviewEngine, ReviewResult } from '../review/review-engine.js';
+import type { ReviewEngine, ReviewFinding, ReviewResult } from '../review/review-engine.js';
+import { severityRank } from '../review/review-engine.js';
+import type { SecretDetectionResult, DependencyVulnerability } from '../review/contracts.js';
+import { scanDiffForSecrets } from '../security/secret-scanner.js';
+import type { OsvClient } from '../security/dependency-scanner.js';
+import { scanDependencies } from '../security/dependency-scanner.js';
 import type { ReviewRunRecord, ReviewStateStore } from '../storage/sqlite.js';
+
+const PIPELINE_TIMEOUT_MS = 360_000;
 
 export interface ScheduleReviewInput {
   readonly deliveryId: string;
@@ -29,6 +36,7 @@ export interface CreateReviewRunnerOptions {
   readonly store: ReviewStateStore;
   readonly installationClientFactory: GitHubInstallationClientFactory;
   readonly reviewEngine?: ReviewEngine;
+  readonly osvClient?: OsvClient;
   readonly onRunCreated?: (run: ReviewRunRecord) => Promise<void> | void;
 }
 
@@ -78,8 +86,15 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
         status: 'in_progress',
       });
 
+      const pipelineAbort = new AbortController();
+      const pipelineTimer = setTimeout(() => pipelineAbort.abort(), PIPELINE_TIMEOUT_MS);
+
       try {
         await options.onRunCreated?.(run);
+
+        if (pipelineAbort.signal.aborted) {
+          throw new ReviewRunnerError('GITHUB_PR_CONTEXT_FAILED', 'Review pipeline timed out');
+        }
 
         const reviewRequest = await buildGitHubReviewRequest({
           client,
@@ -91,6 +106,7 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
             pullRequestNumber: input.pullRequestNumber,
             limit: 5,
           }),
+          store: options.store,
           ...(input.pathScope ? { pathScope: input.pathScope } : {}),
           ...(input.interactionIntent ? { interactionIntent: input.interactionIntent } : {}),
           ...(input.triggerSource ? { triggerSource: input.triggerSource } : {}),
@@ -103,18 +119,35 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
         });
 
         if (options.reviewEngine) {
-          const reviewResult = await options.reviewEngine.review(reviewRequest);
+          if (pipelineAbort.signal.aborted) {
+            throw new ReviewRunnerError('GITHUB_PR_CONTEXT_FAILED', 'Review pipeline timed out');
+          }
+
+          const scannerInput = {
+            diff: reviewRequest.diff,
+            files: reviewRequest.files,
+            osvClient: options.osvClient,
+          };
+
+          const [reviewResult, secretFindings, depVulnerabilities] = await Promise.all([
+            options.reviewEngine.review(reviewRequest),
+            Promise.resolve(scanDiffForSecrets(scannerInput.diff)),
+            runDependencyScanner(scannerInput),
+          ]);
+
+          const mergedResult = mergeSecurityScannerFindings(reviewResult, secretFindings, depVulnerabilities);
+
           options.store.updateReviewRunResult(run.id, {
             phase: 'reviewed',
-            status: reviewResult.outcome === 'failure' ? 'failed' : 'completed',
-            reviewResult,
+            status: mergedResult.outcome === 'failure' ? 'failed' : 'completed',
+            reviewResult: mergedResult,
           });
 
           return {
             status: 'queued',
             reviewRunId: run.id,
             reviewRequest,
-            reviewResult,
+            reviewResult: mergedResult,
           };
         }
 
@@ -124,12 +157,26 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
           reviewRequest,
         };
       } catch (error) {
+        if (pipelineAbort.signal.aborted && !(error instanceof ReviewRunnerError)) {
+          const timeoutFailure = new ReviewRunnerError(
+            'GITHUB_PR_CONTEXT_FAILED',
+            'Review pipeline timed out after 360 seconds',
+          );
+          options.store.failReviewRun(run.id, {
+            errorCode: timeoutFailure.code,
+            errorMessage: timeoutFailure.message,
+          });
+          throw timeoutFailure;
+        }
+
         const failure = normalizeRunnerError(error);
         options.store.failReviewRun(run.id, {
           errorCode: failure.code,
           errorMessage: failure.message,
         });
         throw failure;
+      } finally {
+        clearTimeout(pipelineTimer);
       }
     },
   };
@@ -147,6 +194,102 @@ function normalizeRunnerError(error: unknown): ReviewRunnerError {
   return new ReviewRunnerError('GITHUB_PR_CONTEXT_FAILED', 'Failed to build the GitHub review request');
 }
 
-export function isReviewRunTerminal(run: ReviewRunRecord): boolean {
-  return run.status === 'completed' || run.status === 'failed';
+// ---------------------------------------------------------------------------
+// Security scanner integration
+// ---------------------------------------------------------------------------
+
+interface ScannerInput {
+  readonly diff: string;
+  readonly files?: readonly { readonly path: string; readonly additions?: number; readonly deletions?: number }[] | undefined;
+  readonly osvClient?: OsvClient | undefined;
+}
+
+async function runDependencyScanner(input: ScannerInput): Promise<DependencyVulnerability[]> {
+  if (!input.osvClient || !input.files) return [];
+  try {
+    return await scanDependencies({
+      changedFiles: input.files.map((f) => ({ path: f.path })),
+      client: input.osvClient,
+    });
+  } catch {
+    // Dependency scanner failures should not crash the review pipeline
+    return [];
+  }
+}
+
+/** Convert a SecretDetectionResult into a ReviewFinding. */
+function secretToFinding(secret: SecretDetectionResult): ReviewFinding {
+  return {
+    path: secret.path,
+    line: secret.line,
+    severity: secret.severity,
+    title: `Secret detected: ${secret.description}`,
+    body: `Detected \`${secret.ruleId}\` — ${secret.description}. Remove or rotate the exposed credential immediately.`,
+    confidence: 'high',
+  };
+}
+
+/** Convert a DependencyVulnerability into a ReviewFinding. */
+function depVulnToFinding(vuln: DependencyVulnerability): ReviewFinding {
+  const fixInfo = vuln.fixedVersion ? ` Upgrade to \`${vuln.fixedVersion}\` to fix.` : '';
+  return {
+    path: vuln.ecosystemFile,
+    line: 1,
+    severity: vuln.severity,
+    title: `Vulnerable dependency: ${vuln.packageName}@${vuln.currentVersion}`,
+    body: `${vuln.title} (${vuln.advisoryId}).${fixInfo}`,
+    confidence: 'high',
+  };
+}
+
+/**
+ * Merge scanner findings into the LLM review result.
+ *
+ * Scanner findings are authoritative — they bypass confidence filtering.
+ * If a scanner finding overlaps with an LLM finding on the same
+ * file + line + category, the scanner finding wins.
+ */
+function mergeSecurityScannerFindings(
+  reviewResult: ReviewResult,
+  secretFindings: SecretDetectionResult[],
+  depVulnerabilities: DependencyVulnerability[],
+): ReviewResult {
+  if (secretFindings.length === 0 && depVulnerabilities.length === 0) {
+    return reviewResult;
+  }
+
+  const scannerFindings: ReviewFinding[] = [
+    ...secretFindings.map(secretToFinding),
+    ...depVulnerabilities.map(depVulnToFinding),
+  ];
+
+  // Build a lookup for scanner findings by file+line to detect overlaps
+  const scannerKeys = new Set(
+    scannerFindings.map((f) => `${f.path}:${f.line}`),
+  );
+
+  // Filter LLM findings that overlap with scanner findings on same file+line
+  // (scanner findings are authoritative, so they win)
+  const dedupedLlmFindings = reviewResult.findings.filter(
+    (f) => !scannerKeys.has(`${f.path}:${f.line}`),
+  );
+
+  const merged = [...scannerFindings, ...dedupedLlmFindings].sort(
+    (a, b) => severityRank[a.severity] - severityRank[b.severity],
+  );
+
+  const warnings = [
+    ...(reviewResult.diagnostics?.warnings ?? []),
+    ...(secretFindings.length > 0 ? [`Secret scanner: ${secretFindings.length} finding(s)`] : []),
+    ...(depVulnerabilities.length > 0 ? [`Dependency scanner: ${depVulnerabilities.length} vulnerability(ies)`] : []),
+  ];
+
+  return {
+    ...reviewResult,
+    findings: merged,
+    diagnostics: {
+      ...reviewResult.diagnostics,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    },
+  };
 }
