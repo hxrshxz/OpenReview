@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 export interface LocalDiffTarget {
-  readonly mode: 'staged' | 'worktree' | 'branch';
+  readonly mode: 'staged' | 'worktree' | 'committed' | 'all';
   readonly baseRef?: string;
 }
 
@@ -62,7 +62,11 @@ function toDiffArgs(target: LocalDiffTarget): string[] {
   }
 
   if (!target.baseRef) {
-    throw new LocalGitError('Branch review mode requires a baseRef');
+    throw new LocalGitError(`${target.mode} review mode requires a baseRef`);
+  }
+
+  if (target.mode === 'all') {
+    return [target.baseRef];
   }
 
   return [`${target.baseRef}...HEAD`];

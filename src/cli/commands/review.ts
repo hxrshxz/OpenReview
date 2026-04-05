@@ -28,7 +28,15 @@ export async function runReviewCommand(
 
   return {
     exitCode: result.outcome === 'failure' ? 1 : 0,
-    stdout: renderLocalReviewResult(result, request.memoryContext ? { memoryContext: request.memoryContext } : {}),
+    stdout: renderLocalReviewResult(result, {
+      ...(request.memoryContext ? { memoryContext: request.memoryContext } : {}),
+      target: {
+        mode: parsed.target.mode,
+        ...(parsed.target.baseRef ? { baseRef: parsed.target.baseRef } : {}),
+        ...(parsed.cwd ? { cwd: parsed.cwd } : {}),
+      },
+      ...(parsed.format ? { format: parsed.format } : {}),
+    }),
     stderr: '',
   };
 }

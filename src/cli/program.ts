@@ -4,6 +4,7 @@ import type { Env } from '../config/env.js';
 import { type StartServerRuntimeOptions } from '../http/server.js';
 import type { ReviewEngine } from '../review/review-engine.js';
 import type { ReviewStateStore } from '../storage/sqlite.js';
+import { isReviewUsageError } from './command.js';
 import { runInspectConfigCommand } from './commands/inspect/config.js';
 import { runInspectMemoryCommand } from './commands/inspect/memory.js';
 import { runInspectRunsCommand } from './commands/inspect/runs.js';
@@ -31,7 +32,10 @@ export function buildCliProgram(options: RunCliOptions = {}): {
     .command('review', 'Run a local review against repository changes')
     .option('--staged', 'Review staged changes')
     .option('--worktree', 'Review unstaged worktree changes')
-    .option('--branch <ref>', 'Review changes against a base branch ref')
+    .option('--committed', 'Review committed changes relative to a base ref')
+    .option('--all', 'Review all tracked changes relative to a base ref')
+    .option('--base <ref>', 'Base ref to use for committed or all review modes')
+    .option('--format <format>', 'Render review output as text, json, or agent')
     .option('--cwd <path>', 'Run the review from a specific repository path')
     .action((commandOptions) => {
       commandResult = runReviewCommand(commandOptions, options);
@@ -88,6 +92,7 @@ function buildInspectSubcommandHelpProgram(commandName: 'config' | 'memory' | 'r
   const cli = cac(`openreview inspect ${commandName}`);
 
   cli.help();
+  cli.usage('[options]');
 
   if (commandName === 'memory') {
     cli
@@ -104,10 +109,17 @@ function buildReviewSubcommandHelpProgram(): ReturnType<typeof cac> {
 
   cli
     .help()
-    .option('--staged', 'Review staged changes')
-    .option('--worktree', 'Review unstaged worktree changes')
-    .option('--branch <ref>', 'Review changes against a base branch ref')
-    .option('--cwd <path>', 'Run the review from a specific repository path');
+    .option('--staged', 'Review staged changes from git diff --cached')
+    .option('--worktree', 'Review unstaged tracked changes from git diff')
+    .option('--committed', 'Review committed changes relative to a base ref')
+    .option('--all', 'Review all tracked changes relative to a base ref')
+    .option('--base <ref>', 'Base ref to use for committed or all review modes')
+    .option('--format <format>', 'Render review output as text, json, or agent')
+    .option('--cwd <path>', 'Run the review from a specific repository path')
+    .example('openreview review --staged')
+    .example('openreview review --committed --base main')
+    .example('openreview review --all --base origin/main --format json')
+    .example('openreview review --worktree --format agent');
 
   return cli;
 }
@@ -143,6 +155,9 @@ function captureHelpOutput(render: () => void): string {
 
 export async function runCli(args: string[], options: RunCliOptions = {}): Promise<CliCommandResult> {
   const { cli, getCommandResult } = buildCliProgram(options);
+  const reviewHelp = () => captureHelpOutput(() => {
+    buildReviewSubcommandHelpProgram().outputHelp();
+  });
 
   try {
     if (args.length === 0) {
@@ -192,9 +207,7 @@ export async function runCli(args: string[], options: RunCliOptions = {}): Promi
       if (commandName === 'review') {
         return {
           exitCode: 0,
-          stdout: captureHelpOutput(() => {
-            buildReviewSubcommandHelpProgram().outputHelp();
-          }),
+          stdout: reviewHelp(),
           stderr: '',
         };
       }
@@ -259,12 +272,26 @@ export async function runCli(args: string[], options: RunCliOptions = {}): Promi
       stderr: '',
     };
   } catch (error) {
+    if (isReviewUsageError(error)) {
+      return {
+        exitCode: 1,
+        stdout: commandNameForHelp(args) === 'review' ? reviewHelp() : '',
+        stderr: error.message,
+      };
+    }
+
     return {
       exitCode: 1,
       stdout: '',
       stderr: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+function commandNameForHelp(args: string[]): string | undefined {
+  const commandName = args[0];
+
+  return commandName && !commandName.startsWith('-') ? commandName : undefined;
 }
 
 function joinLines(lines: string[]): string {

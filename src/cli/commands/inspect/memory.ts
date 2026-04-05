@@ -6,7 +6,7 @@ import type { CliCommandResult } from '../review.js';
 
 export interface InspectMemoryCommandOptions {
   readonly cwd?: string;
-  readonly target?: 'staged' | 'worktree' | 'branch';
+  readonly target?: 'staged' | 'worktree' | 'committed' | 'all' | 'branch';
   readonly baseRef?: string;
 }
 
@@ -14,10 +14,12 @@ export async function runInspectMemoryCommand(options: InspectMemoryCommandOptio
   const cwd = options.cwd ?? process.cwd();
   const target = options.target ?? 'worktree';
   const request = await buildLocalReviewRequest({
-    target: target === 'branch'
-      ? { mode: 'branch', baseRef: options.baseRef ?? 'main' }
-      : target === 'staged'
+    target: target === 'staged'
         ? { mode: 'staged' }
+        : target === 'branch' || target === 'committed'
+          ? { mode: 'committed', baseRef: options.baseRef ?? 'main' }
+          : target === 'all'
+            ? { mode: 'all', baseRef: options.baseRef ?? 'main' }
         : { mode: 'worktree' },
     cwd,
   });
