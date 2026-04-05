@@ -112,6 +112,86 @@ describe('github webhook handler slice contract', () => {
     expect(reviewRunner.schedulePullRequestReview).toHaveBeenCalledTimes(1);
   });
 
+  it('ignores synchronize deliveries for pull requests that are still draft', async () => {
+    store = createReviewStateStore({ databasePath: ':memory:' });
+    const reviewRunner = {
+      schedulePullRequestReview: vi.fn(),
+    };
+
+    const handler = createGitHubWebhookHandler({
+      webhookSecret: secret,
+      store,
+      reviewRunner,
+    });
+
+    const draftSynchronizePayload = JSON.stringify({
+      action: 'synchronize',
+      installation: { id: 7 },
+      number: 42,
+      pull_request: {
+        number: 42,
+        head: { sha: 'abc123def456' },
+        draft: true,
+      },
+      repository: { full_name: 'octo-org/openreview-fixtures' },
+    });
+
+    await expect(
+      handler.handleDelivery({
+        deliveryId: 'delivery-draft-sync-001',
+        eventName: 'pull_request',
+        signature: sign(draftSynchronizePayload),
+        body: draftSynchronizePayload,
+      }),
+    ).resolves.toEqual({
+      status: 'ignored',
+      deliveryId: 'delivery-draft-sync-001',
+    });
+
+    expect(reviewRunner.schedulePullRequestReview).not.toHaveBeenCalled();
+    expect(store.listWebhookDeliveries()).toEqual([]);
+  });
+
+  it('ignores reopened deliveries for pull requests that are still draft', async () => {
+    store = createReviewStateStore({ databasePath: ':memory:' });
+    const reviewRunner = {
+      schedulePullRequestReview: vi.fn(),
+    };
+
+    const handler = createGitHubWebhookHandler({
+      webhookSecret: secret,
+      store,
+      reviewRunner,
+    });
+
+    const draftReopenedPayload = JSON.stringify({
+      action: 'reopened',
+      installation: { id: 7 },
+      number: 42,
+      pull_request: {
+        number: 42,
+        head: { sha: 'abc123def456' },
+        draft: true,
+      },
+      repository: { full_name: 'octo-org/openreview-fixtures' },
+    });
+
+    await expect(
+      handler.handleDelivery({
+        deliveryId: 'delivery-draft-reopened-001',
+        eventName: 'pull_request',
+        signature: sign(draftReopenedPayload),
+        body: draftReopenedPayload,
+      }),
+    ).resolves.toEqual({
+      status: 'ignored',
+      deliveryId: 'delivery-draft-reopened-001',
+    });
+
+    expect(reviewRunner.schedulePullRequestReview).not.toHaveBeenCalled();
+    expect(store.listWebhookDeliveries()).toEqual([]);
+  });
+
   it('rejects invalid signatures with a stable error code instead of silently accepting work', async () => {
     store = createReviewStateStore({ databasePath: ':memory:' });
     const handler = createGitHubWebhookHandler({

@@ -118,7 +118,7 @@ describe('github publisher contracts', () => {
     ]);
   });
 
-  it('reuses the prior check run and sticky comment ids on reruns instead of duplicating publication surfaces', async () => {
+  it('reuses the prior check run on reruns and only creates a sticky comment when findings need one', async () => {
     store = createReviewStateStore({ databasePath: ':memory:' });
     const client = createPublisherClient();
     const publisher = createGitHubPublisher({
@@ -173,18 +173,11 @@ describe('github publisher contracts', () => {
     expect(client.createCheckRun).toHaveBeenCalledTimes(1);
     expect(client.createIssueComment).toHaveBeenCalledTimes(1);
     expect(client.updateCheckRun).toHaveBeenCalledTimes(3);
-    expect(client.updateIssueComment).toHaveBeenCalledTimes(1);
-    expect(client.updateIssueComment).toHaveBeenCalledWith(
-      expect.objectContaining({
-        repository: 'octo-org/openreview-fixtures',
-        commentId: 'comment_1',
-        body: expect.stringContaining('## Summary by OpenReview'),
-      }),
-    );
-    expect(client.updateIssueComment.mock.calls[0]?.[0].body).toContain('run_opened_002');
-    expect(client.updateIssueComment.mock.calls[0]?.[0].body).toContain('def789ghi000');
-    expect(client.updateIssueComment.mock.calls[0]?.[0].body).toContain('Found one medium issue.');
-    expect(client.updateIssueComment.mock.calls[0]?.[0].body).not.toContain('No actionable issues found.');
+    expect(client.updateIssueComment).not.toHaveBeenCalled();
+    expect(client.createIssueComment.mock.calls[0]?.[0].body).toContain('run_opened_002');
+    expect(client.createIssueComment.mock.calls[0]?.[0].body).toContain('def789ghi000');
+    expect(client.createIssueComment.mock.calls[0]?.[0].body).toContain('Found one medium issue.');
+    expect(client.createIssueComment.mock.calls[0]?.[0].body).not.toContain('No actionable issues found.');
     expect(secondPublication).toEqual(
       expect.objectContaining({
         reviewRunId: 'run_opened_002',
@@ -247,6 +240,69 @@ describe('github publisher contracts', () => {
       }),
     );
     expect(publication.summaryCommentId).toBe('comment_existing');
+  });
+
+  it('hides a prior sticky summary comment on a clean rerun with no findings', async () => {
+    store = createReviewStateStore({ databasePath: ':memory:' });
+    const client = createPublisherClient();
+    const publisher = createGitHubPublisher({
+      store,
+      clientFactory: {
+        createInstallationClient: vi.fn().mockReturnValue(client),
+      },
+    });
+
+    const firstRun = seedRun(store, {
+      deliveryId: 'delivery-opened-006',
+      headSha: 'abc123def456',
+      runId: 'run_opened_006',
+    });
+    await publisher.publishReviewStarted(firstRun.id);
+    store.updateReviewRunResult(firstRun.id, {
+      phase: 'reviewed',
+      status: 'completed',
+      reviewResult: {
+        outcome: 'success',
+        summary: 'Found one medium issue.',
+        findings: [
+          {
+            path: 'src/github/webhook-handler.ts',
+            line: 15,
+            severity: 'medium',
+            title: 'Delivery replay can bypass dedupe if the store is reset',
+            body: 'Persist the delivery reservation before scheduling a new run.',
+          },
+        ],
+      },
+    });
+    await publisher.publishReviewRun(firstRun.id);
+
+    const secondRun = seedRun(store, {
+      deliveryId: 'delivery-opened-007',
+      headSha: 'def789ghi000',
+      runId: 'run_opened_007',
+    });
+    await publisher.publishReviewStarted(secondRun.id);
+    store.updateReviewRunResult(secondRun.id, {
+      phase: 'reviewed',
+      status: 'completed',
+      reviewResult: {
+        outcome: 'neutral',
+        summary: 'No actionable issues found.',
+        findings: [],
+      },
+    });
+
+    const publication = await publisher.publishReviewRun(secondRun.id);
+
+    expect(client.updateIssueComment).toHaveBeenCalledTimes(1);
+    expect(client.updateIssueComment).toHaveBeenCalledWith({
+      repository: 'octo-org/openreview-fixtures',
+      commentId: 'comment_1',
+      body: '<!-- openreview:summary -->',
+    });
+    expect(client.createIssueComment).toHaveBeenCalledTimes(1);
+    expect(publication.summaryCommentId).toBe('comment_1');
   });
 
   it('publishes degraded output as partial/neutral with redacted diagnostics', async () => {
@@ -347,5 +403,102 @@ describe('github publisher contracts', () => {
     expect(client.createIssueComment.mock.calls[0]?.[0].body).toContain(
       '### Risk Assessment',
     );
+  });
+
+  it('keeps a compact list of all findings in the check run summary when long bodies force comment truncation', async () => {
+    store = createReviewStateStore({ databasePath: ':memory:' });
+    const client = createPublisherClient();
+    const publisher = createGitHubPublisher({
+      store,
+      clientFactory: {
+        createInstallationClient: vi.fn().mockReturnValue(client),
+      },
+    });
+
+    const run = seedRun(store, {
+      deliveryId: 'delivery-opened-008',
+      headSha: 'abc123def456',
+      runId: 'run_opened_008',
+    });
+    store.updateReviewRunResult(run.id, {
+      phase: 'reviewed',
+      status: 'completed',
+      reviewResult: {
+        outcome: 'success',
+        summary: 'OpenReview found multiple high-signal issues.',
+        findings: [
+          {
+            path: 'src/github/webhook-handler.ts',
+            line: 27,
+            severity: 'high',
+            title: 'First critical finding',
+            body: 'A'.repeat(40_000),
+          },
+          {
+            path: 'src/http/shutdown.ts',
+            line: 37,
+            severity: 'medium',
+            title: 'Second important finding',
+            body: 'B'.repeat(40_000),
+          },
+        ],
+      },
+    });
+
+    await publisher.publishReviewRun(run.id);
+
+    expect(client.createIssueComment.mock.calls[0]?.[0].body).toContain('Review output was truncated');
+    expect(client.createCheckRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        output: expect.objectContaining({
+          summary: expect.stringContaining('First critical finding'),
+        }),
+      }),
+    );
+    expect(client.createCheckRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        output: expect.objectContaining({
+          summary: expect.stringContaining('Second important finding'),
+        }),
+      }),
+    );
+  });
+
+  it('caps the check run summary when the finding list itself is too large', async () => {
+    store = createReviewStateStore({ databasePath: ':memory:' });
+    const client = createPublisherClient();
+    const publisher = createGitHubPublisher({
+      store,
+      clientFactory: {
+        createInstallationClient: vi.fn().mockReturnValue(client),
+      },
+    });
+
+    const run = seedRun(store, {
+      deliveryId: 'delivery-opened-009',
+      headSha: 'abc123def456',
+      runId: 'run_opened_009',
+    });
+    store.updateReviewRunResult(run.id, {
+      phase: 'reviewed',
+      status: 'completed',
+      reviewResult: {
+        outcome: 'success',
+        summary: 'OpenReview found a large number of issues.',
+        findings: Array.from({ length: 250 }, (_, index) => ({
+          path: `src/file-${index}.ts`,
+          line: index + 1,
+          severity: index % 2 === 0 ? 'medium' : 'low',
+          title: `Finding ${index} ${'X'.repeat(60)}`,
+          body: 'Concise body',
+        })),
+      },
+    });
+
+    await publisher.publishReviewRun(run.id);
+
+    const completedCheckRunCall = client.createCheckRun.mock.calls[0]?.[0];
+    expect(completedCheckRunCall.output.summary.length).toBeLessThanOrEqual(10_000);
+    expect(completedCheckRunCall.output.summary).toContain('omitted from the summary');
   });
 });
