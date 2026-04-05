@@ -17,7 +17,9 @@ import { createReviewEngine, type ReviewEngine } from '../review/review-engine.j
 import { createReviewStateStore, type ReviewStateStore } from '../storage/sqlite.js';
 import { registerAdminDashboardRoutes } from './admin-dashboard.js';
 import { buildApp } from './app.js';
+import { installProcessErrorHandlers } from './process-handlers.js';
 import { buildAdminOverviewSnapshot, getRuntimeReadiness, summarizeRuntimeConfig } from './runtime-inspection.js';
+import { installGracefulShutdown } from './shutdown.js';
 
 export interface BuildServerRuntimeOptions {
   readonly env?: Env;
@@ -56,8 +58,8 @@ export async function buildServerRuntime(options: BuildServerRuntimeOptions = {}
       GITHUB_API_BASE_URL: env.GITHUB_API_BASE_URL,
     },
   });
-  const reviewEngine = options.reviewEngine ?? createReviewEngine(createReviewProviderFromEnv({ env }));
   const logger = options.logger ?? createLogger();
+  const reviewEngine = options.reviewEngine ?? createReviewEngine(createReviewProviderFromEnv({ env, logger }));
   const publisher = createGitHubPublisher({
     store,
     clientFactory: publisherClientFactory,
@@ -130,9 +132,9 @@ export async function buildServerRuntime(options: BuildServerRuntimeOptions = {}
     githubWebhookHandler: webhookHandler,
     readinessCheck: () => getRuntimeReadiness(env, store),
     runtimeConfigSnapshot: () => summarizeRuntimeConfig(env),
-    registerRoutes: (appInstance) => registerAdminDashboardRoutes(appInstance, {
+    registerRoutes: (appInstance, adminPreHandler) => registerAdminDashboardRoutes(appInstance, {
       getOverview: () => buildAdminOverviewSnapshot(env, store),
-    }),
+    }, adminPreHandler),
   });
 
   return {
@@ -163,6 +165,14 @@ export async function startServer(options: BuildServerRuntimeOptions = {}): Prom
 
 async function main(): Promise<void> {
   const runtime = await startServer();
+
+  installProcessErrorHandlers(runtime.logger);
+  installGracefulShutdown({
+    app: runtime.app,
+    logger: runtime.logger,
+    closeDatabase: () => runtime.store.close(),
+  });
+
   runtime.logger.info('server.started', {
     port: runtime.env.PORT,
     environment: runtime.env.NODE_ENV,

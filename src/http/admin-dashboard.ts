@@ -1,14 +1,17 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, preHandlerHookHandler } from 'fastify';
 
 import type { AdminOverviewSnapshot } from './runtime-inspection.js';
 
 export async function registerAdminDashboardRoutes(
   app: FastifyInstance,
   options: { getOverview: () => AdminOverviewSnapshot },
+  adminPreHandler?: preHandlerHookHandler,
 ): Promise<void> {
-  app.get('/admin/api/overview', async () => options.getOverview());
+  const routeOptions = adminPreHandler ? { preHandler: adminPreHandler } : {};
 
-  app.get('/admin', async (_request, reply) => {
+  app.get('/admin/api/overview', routeOptions, async () => options.getOverview());
+
+  app.get('/admin', routeOptions, async (_request, reply) => {
     const overview = options.getOverview();
     return reply.type('text/html; charset=utf-8').send(renderAdminDashboard(overview));
   });

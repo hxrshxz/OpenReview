@@ -1,4 +1,5 @@
 import type { Env } from '../config/env.js';
+import { assertNever } from '../shared/type-utils.js';
 import type { ReviewMemoryContext } from '../review/contracts.js';
 import type { ReviewFeedbackRecord, ReviewRunRecord, ReviewStateStore } from '../storage/sqlite.js';
 
@@ -245,8 +246,4 @@ function getProviderSummary(env: Env): RuntimeConfigSummary['provider'] {
     default:
       return assertNever(env.OPENREVIEW_PROVIDER);
   }
-}
-
-function assertNever(value: never): never {
-  throw new Error(`Unsupported review provider: ${String(value)}`);
 }
