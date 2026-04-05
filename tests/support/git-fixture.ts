@@ -11,7 +11,7 @@ export interface GitFixtureRepo {
   cleanup(): Promise<void>;
 }
 
-export async function createGitFixtureRepo(mode: 'staged' | 'worktree' | 'branch'): Promise<GitFixtureRepo> {
+export async function createGitFixtureRepo(mode: 'staged' | 'worktree' | 'branch' | 'excluded-only-staged'): Promise<GitFixtureRepo> {
   const cwd = await mkdtemp(join(tmpdir(), 'openreview-git-fixture-'));
 
   await mkdir(join(cwd, 'src/github'), { recursive: true });
@@ -92,6 +92,9 @@ export async function createGitFixtureRepo(mode: 'staged' | 'worktree' | 'branch
     ].join('\n'));
     await writeFile(join(cwd, 'docs/readme.md'), '# docs\nchanged\n');
     await git(cwd, ['add', 'src/github/webhook-handler.ts', 'docs/readme.md']);
+  } else if (mode === 'excluded-only-staged') {
+    await writeFile(join(cwd, 'docs/readme.md'), '# docs\nchanged\n');
+    await git(cwd, ['add', 'docs/readme.md']);
   } else if (mode === 'worktree') {
     await writeFile(join(cwd, 'src/github/webhook-handler.ts'), [
       'export function verifySignature(signature: string, rawBody: string) {',

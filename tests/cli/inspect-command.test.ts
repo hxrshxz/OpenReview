@@ -43,6 +43,8 @@ describe('inspect CLI command', () => {
         stderr: '',
       }),
     );
+    expect(result.stdout).toContain('openreview inspect memory [options]');
+    expect(result.stdout).not.toContain('<command>');
     expect(result.stdout).toContain('--cwd');
     expect(result.stdout).toContain('--base-ref');
   });

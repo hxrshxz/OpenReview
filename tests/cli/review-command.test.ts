@@ -54,47 +54,161 @@ describe('review CLI command', () => {
       expect.objectContaining({
         exitCode: 0,
         stdout: expect.stringContaining('OpenReview'),
-      }),
+        }),
     );
   });
 
-  it('runs the shared review engine for branch changes', async () => {
+  it('returns machine-readable json output for committed review mode without banner text mixed in', async () => {
     const repo = await createGitFixtureRepo('branch');
     fixtures.push(repo);
 
-    await expect(runCli(['review', '--branch', 'main', '--cwd', repo.cwd], { reviewEngine: createReviewEngine() })).resolves.toEqual(
-      expect.objectContaining({
-        exitCode: 0,
-        stdout: expect.stringContaining('OpenReview'),
+    const result = await runCli(['review', '--committed', '--base', 'main', '--format', 'json', '--cwd', repo.cwd], {
+      reviewEngine: createReviewEngine(),
+    });
+
+    expect(result).toEqual(expect.objectContaining({
+      exitCode: 0,
+      stderr: '',
+    }));
+    expect(JSON.parse(result.stdout)).toEqual(expect.objectContaining({
+      target: expect.objectContaining({
+        mode: 'committed',
+        baseRef: 'main',
       }),
-    );
+      result: expect.objectContaining({
+        outcome: 'success',
+      }),
+    }));
+    expect(result.stdout.trimStart().startsWith('{')).toBe(true);
+  });
+
+  it('returns deterministic agent output for all review mode', async () => {
+    const repo = await createGitFixtureRepo('branch');
+    fixtures.push(repo);
+
+    const result = await runCli(['review', '--all', '--base', 'main', '--format', 'agent', '--cwd', repo.cwd], {
+      reviewEngine: createReviewEngine(),
+    });
+
+    expect(result).toEqual(expect.objectContaining({
+      exitCode: 0,
+      stderr: '',
+    }));
+    expect(result.stdout).toContain('OpenReview Agent Report');
+    expect(result.stdout).toContain('Target: all (base=main)');
+    expect(result.stdout).toContain('Outcome: success');
+    expect(result.stdout).toContain('Summary:');
+    expect(result.stdout).toContain('Findings:');
   });
 
   it('fails when multiple review targets are provided', async () => {
     await expect(runCli(['review', '--staged', '--worktree'], { reviewEngine: createReviewEngine() })).resolves.toEqual(
       expect.objectContaining({
         exitCode: 1,
-        stderr: expect.stringContaining('Choose exactly one review target'),
+        stderr: expect.stringContaining('Choose exactly one review scope'),
       }),
     );
   });
 
-  it('fails when branch mode is missing a ref', async () => {
-    await expect(runCli(['review', '--branch'], { reviewEngine: createReviewEngine() })).resolves.toEqual(
+  it('rejects legacy branch mode on the public review command', async () => {
+    await expect(runCli(['review', '--branch', 'main'], { reviewEngine: createReviewEngine() })).resolves.toEqual(
       expect.objectContaining({
         exitCode: 1,
-        stderr: expect.stringContaining('option `--branch <ref>` value is missing'),
+        stderr: expect.stringContaining('Unknown option `--branch`'),
       }),
     );
+  });
+
+  it('fails when base is provided without committed or all', async () => {
+    const result = await runCli(['review', '--base', 'main'], { reviewEngine: createReviewEngine() });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('Choose exactly one review scope');
+    expect(result.stderr).toContain('Use --committed --base <ref> or --all --base <ref>.');
+    expect(result.stdout).toContain('openreview review --committed --base main');
+    expect(result.stdout).toContain('openreview review --all --base origin/main --format json');
+  });
+
+  it('fails when staged mode is combined with base', async () => {
+    await expect(runCli(['review', '--staged', '--base', 'main'], { reviewEngine: createReviewEngine() })).resolves.toEqual(
+      expect.objectContaining({
+        exitCode: 1,
+        stderr: expect.stringContaining('--base <ref> requires --committed or --all'),
+      }),
+    );
+  });
+
+  it('fails when worktree mode is combined with base', async () => {
+    await expect(runCli(['review', '--worktree', '--base', 'main'], { reviewEngine: createReviewEngine() })).resolves.toEqual(
+      expect.objectContaining({
+        exitCode: 1,
+        stderr: expect.stringContaining('--base <ref> requires --committed or --all'),
+      }),
+    );
+  });
+
+  it('fails when staged mode is combined with base', async () => {
+    await expect(runCli(['review', '--staged', '--base', 'main'], { reviewEngine: createReviewEngine() })).resolves.toEqual(
+      expect.objectContaining({
+        exitCode: 1,
+        stderr: expect.stringContaining('--base <ref> requires --committed or --all'),
+      }),
+    );
+  });
+
+  it('fails when worktree mode is combined with base', async () => {
+    await expect(runCli(['review', '--worktree', '--base', 'main'], { reviewEngine: createReviewEngine() })).resolves.toEqual(
+      expect.objectContaining({
+        exitCode: 1,
+        stderr: expect.stringContaining('--base <ref> requires --committed or --all'),
+      }),
+    );
+  });
+
+  it('fails when committed mode is missing base', async () => {
+    const result = await runCli(['review', '--committed'], { reviewEngine: createReviewEngine() });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('--base <ref> is required for --committed');
+    expect(result.stderr).toContain('Try: openreview review --committed --base main');
+    expect(result.stdout).toContain('--committed');
+    expect(result.stdout).toContain('--base <ref>');
+  });
+
+  it('fails when all mode is missing base', async () => {
+    const result = await runCli(['review', '--all'], { reviewEngine: createReviewEngine() });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('--base <ref> is required for --all');
+    expect(result.stderr).toContain('Try: openreview review --all --base origin/main');
+    expect(result.stdout).toContain('--all');
+    expect(result.stdout).toContain('--base <ref>');
+  });
+
+  it('fails with a precise allowed-values error for invalid format values', async () => {
+    const result = await runCli(['review', '--staged', '--format', 'xml'], { reviewEngine: createReviewEngine() });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('Invalid --format value: xml. Allowed values: text, json, agent.');
+    expect(result.stdout).toContain('openreview review --all --base origin/main --format json');
   });
 
   it('shows review command help', async () => {
-    await expect(runCli(['review', '--help'])).resolves.toEqual(
+    const result = await runCli(['review', '--help']);
+
+    expect(result).toEqual(
       expect.objectContaining({
         exitCode: 0,
-        stdout: expect.stringContaining('--staged'),
         stderr: '',
       }),
     );
+    expect(result.stdout).toContain('--staged');
+    expect(result.stdout).toContain('--committed');
+    expect(result.stdout).toContain('--all');
+    expect(result.stdout).toContain('--base');
+    expect(result.stdout).toContain('--format');
+    expect(result.stdout).toContain('openreview review --committed --base main');
+    expect(result.stdout).toContain('openreview review --all --base origin/main');
+    expect(result.stdout).not.toContain('--branch <ref>');
   });
 });

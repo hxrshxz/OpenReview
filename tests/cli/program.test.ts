@@ -1,8 +1,13 @@
+import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import { describe, expect, it } from 'vitest';
 
 import { runCli } from '../../src/cli/program.js';
+
+const execFileAsync = promisify(execFile);
 
 describe('command CLI program', () => {
   it('keeps package wiring pointed at the real CLI entrypoint', async () => {
@@ -54,6 +59,62 @@ describe('command CLI program', () => {
     expect(result.stdout).toContain('serve');
     expect(result.stdout).toContain('inspect');
     expect(result.stderr).toBe('');
+  });
+
+  it('documents the public review surface without branch mode in review help', async () => {
+    const result = await runCli(['review', '--help']);
+
+    expect(result).toEqual(
+      expect.objectContaining({
+        exitCode: 0,
+        stderr: '',
+      }),
+    );
+    expect(result.stdout).toContain('openreview review --staged');
+    expect(result.stdout).toContain('openreview review --committed --base main');
+    expect(result.stdout).toContain('openreview review --all --base origin/main --format json');
+    expect(result.stdout).toContain('openreview review --worktree --format agent');
+    expect(result.stdout).not.toContain('--branch <ref>');
+  });
+
+  it('shows concise review descriptions and copy-paste examples in review help', async () => {
+    const result = await runCli(['review', '--help']);
+
+    expect(result).toEqual(
+      expect.objectContaining({
+        exitCode: 0,
+        stderr: '',
+      }),
+    );
+    expect(result.stdout).toContain('Review staged changes from git diff --cached');
+    expect(result.stdout).toContain('Review unstaged tracked changes from git diff');
+    expect(result.stdout).toContain('Review committed changes relative to a base ref');
+    expect(result.stdout).toContain('Review all tracked changes relative to a base ref');
+    expect(result.stdout).toContain('Render review output as text, json, or agent');
+    expect(result.stdout).toContain('openreview review --staged');
+    expect(result.stdout).toContain('openreview review --committed --base main');
+    expect(result.stdout).toContain('openreview review --all --base origin/main --format json');
+    expect(result.stdout).toContain('openreview review --worktree --format agent');
+  });
+
+  it('keeps the source CLI entrypoint help aligned with runCli help text', async () => {
+    const cliEntry = fileURLToPath(new URL('../../src/cli/index.ts', import.meta.url));
+    const sourceHelp = await runCli(['review', '--help']);
+    const builtHelp = await execFileAsync('node', ['--import', 'tsx', cliEntry, 'review', '--help']);
+
+    expect(sourceHelp).toEqual(
+      expect.objectContaining({
+        exitCode: 0,
+        stderr: '',
+      }),
+    );
+    expect(builtHelp.stderr).toBe('');
+    expect(builtHelp.stdout).toContain('openreview review --committed --base main');
+    expect(builtHelp.stdout).toContain('openreview review --all --base origin/main --format json');
+    expect(builtHelp.stdout).toContain('openreview review --worktree --format agent');
+    expect(builtHelp.stdout).toContain('Review staged changes from git diff --cached');
+    expect(builtHelp.stdout).toContain('Review unstaged tracked changes from git diff');
+    expect(builtHelp.stdout.trim()).toBe(sourceHelp.stdout.trim());
   });
 
   it('shows inspect subcommand help with config, memory, and runs', async () => {
