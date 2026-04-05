@@ -14,18 +14,18 @@ Prove that repo-memory does more than attach extra context: it deterministically
 
 1. Use a repo that contains a review-relevant context note such as `docs/architecture.md` plus a code change that should retrieve it.
 2. Inspect the local retrieval result:
-   - `npm run inspect:memory -- --cwd <repo> --target staged`
+   - `npm run openreview -- inspect memory --cwd <repo> --target staged`
 3. Confirm the artifact shows:
    - `selectionStatus`
    - selected source paths
    - a concise reason for hit or miss
 4. Run a local review:
-   - `npm run review:local -- --staged --cwd <repo>`
+   - `npm run openreview -- review --staged --cwd <repo>`
 5. Confirm the CLI output shows memory selection diagnostics.
 6. Trigger a hosted review and inspect:
-   - `npm run inspect:runs`
+   - `npm run openreview -- inspect runs`
 7. Confirm the persisted hosted request includes the same retrieval status and selected source paths.
-8. To exercise a miss, use a diff that does not overlap the bounded memory sources and rerun `inspect:memory`.
+8. To exercise a miss, use a diff that does not overlap the bounded memory sources and rerun `openreview inspect memory`.
 9. To exercise a stale case, compare retrieval diagnostics from a memory artifact captured on one head SHA against a different active head SHA in tests or scripted verification.
 
 ## Pass criteria

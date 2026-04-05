@@ -18,7 +18,7 @@ The supported M001 self-host path is:
 2. install dependencies
 3. build the project
 4. start the server with `npm run start`
-5. inspect health/state with `/healthz` and `npm run inspect:runs`
+5. inspect health/state with `/healthz` and `npm run openreview -- inspect runs`
 
 Optional packaging proof:
 
@@ -42,13 +42,13 @@ Optional packaging proof:
 4. Confirm health:
    - `curl http://localhost:3000/healthz`
 5. Confirm local inspection works:
-   - `npm run inspect:runs`
+   - `npm run openreview -- inspect runs`
 6. Deliver a real or sandbox signed webhook to the running service.
 7. Confirm the review run appears in `inspect:runs` and the GitHub-visible summary/check surfaces behave as documented in S01/S02.
 8. In a local git repo with `.openreview.yml`, run:
-   - `npm run review:local -- --staged --cwd <repo>`
-   - `npm run review:local -- --worktree --cwd <repo>`
-   - `npm run review:local -- --branch main --cwd <repo>`
+   - `npm run openreview -- review --staged --cwd <repo>`
+   - `npm run openreview -- review --worktree --cwd <repo>`
+   - `npm run openreview -- review --branch main --cwd <repo>`
 9. Confirm all modes render findings/diagnostics locally and do not leak secrets.
 
 ## Pass criteria
@@ -56,6 +56,6 @@ Optional packaging proof:
 - The documented build/start path boots the server successfully.
 - `/healthz` responds over HTTP.
 - Signed webhook delivery reaches the running service and persists run/publication state.
-- `npm run inspect:runs` reflects the same state visible in GitHub surfaces.
+- `npm run openreview -- inspect runs` reflects the same state visible in GitHub surfaces.
 - The local CLI path works from the assembled system in staged/worktree/branch modes.
 - No secrets appear in logs, CLI output, comments, checks, or inspection output.

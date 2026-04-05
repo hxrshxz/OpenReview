@@ -21,7 +21,7 @@ Prove that the new expansion capabilities work together with the trusted core re
 1. Start the OpenReview runtime locally with repo-memory and admin routes enabled.
 2. Deliver a real or sandbox signed pull-request webhook for a repo whose bounded memory should produce a retrieval hit.
 3. Confirm the hosted run succeeds and persists memory diagnostics:
-   - `npm run inspect:runs`
+   - `npm run openreview -- inspect runs`
 4. Open the admin surface:
    - `http://localhost:3000/admin`
 5. Confirm the dashboard shows:
@@ -32,8 +32,8 @@ Prove that the new expansion capabilities work together with the trusted core re
    - `http://localhost:3000/admin/api/overview`
 7. Confirm it matches the same state shown in HTML.
 8. In a local repo with the same bounded memory sources, run:
-   - `npm run inspect:memory -- --cwd <repo> --target staged`
-   - `npm run review:local -- --staged --cwd <repo>`
+   - `npm run openreview -- inspect memory --cwd <repo> --target staged`
+   - `npm run openreview -- review --staged --cwd <repo>`
 9. Confirm the CLI still works and exposes the same memory-hit diagnostics pattern as the hosted run.
 
 ## Pass criteria

@@ -7,7 +7,7 @@ Prove the fully assembled M003 system from the supported compose-based self-host
 - OpenReview can boot fresh deployments under multiple provider profiles
 - the hosted webhook flow works through each provider profile
 - the local CLI works through each provider profile
-- `/healthz`, `/readyz`, `/configz`, `inspect-config`, and `inspect-runs` remain truthful and redacted throughout
+- `/healthz`, `/readyz`, `/configz`, `openreview inspect config`, and `openreview inspect runs` remain truthful and redacted throughout
 
 ## Local preflight
 
@@ -42,14 +42,14 @@ Prove the fully assembled M003 system from the supported compose-based self-host
    - `curl http://localhost:3000/healthz`
    - `curl http://localhost:3000/readyz`
    - `curl http://localhost:3000/configz`
-   - `docker compose exec -T openreview node dist/scripts/inspect-config.js`
-   - `docker compose exec -T openreview node dist/scripts/inspect-runs.js`
+   - `docker compose exec -T openreview node dist/src/cli/index.js inspect config`
+   - `docker compose exec -T openreview node dist/src/cli/index.js inspect runs`
 4. Deliver a real or sandbox signed webhook and confirm:
    - one run is persisted in `inspect-runs`
    - GitHub-visible summary/check output renders normally
    - diagnostics show the selected provider/model
 5. In a local repo with staged changes, run:
-   - `npm run review:local -- --staged --cwd <repo>`
+   - `npm run openreview -- review --staged --cwd <repo>`
 6. Confirm the CLI output uses the same OpenReview contract and shows the selected provider diagnostics.
 7. Repeat for the next provider profile.
 
@@ -57,6 +57,6 @@ Prove the fully assembled M003 system from the supported compose-based self-host
 
 - Fresh compose-backed deployments can run the hosted review loop under OpenRouter, one OpenAI-compatible path, and Anthropic.
 - The local CLI works under the same three provider profiles.
-- `/configz`, `inspect-config`, and `inspect-runs` remain truthful and redacted across every profile.
+- `/configz`, `openreview inspect config`, and `openreview inspect runs` remain truthful and redacted across every profile.
 - GitHub publication behavior remains stable and provider-agnostic.
 - No provider API keys, GitHub private keys, or inactive-provider credentials appear in any inspection or output surface.

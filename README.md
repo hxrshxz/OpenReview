@@ -67,10 +67,10 @@ cd openreview && npm install
 OPENREVIEW_PROVIDER=openrouter \
 OPENROUTER_API_KEY=sk-... \
 OPENROUTER_MODEL=anthropic/claude-3.5-sonnet \
-npm run review:local -- --staged
+npm run openreview -- review --staged
 
 # Or review against a branch
-npm run review:local -- --branch main
+npm run openreview -- review --branch main
 ```
 
 That's it. No webhook, no app, no infra.
@@ -218,7 +218,12 @@ npm run verify:m004     # milestone 004 verification
 ## Local CLI reference
 
 ```bash
-npm run review:local -- [options]
+npm run openreview -- review [options]
+
+npm run openreview -- serve
+npm run openreview -- inspect config
+npm run openreview -- inspect memory --cwd <repo> --target worktree
+npm run openreview -- inspect runs
 
 Options:
   --staged          Review staged changes (git diff --cached)
@@ -238,7 +243,7 @@ Output is printed to stdout. No GitHub credentials required.
 ```
 openreview/
 ├── src/
-│   ├── cli/              # Local CLI entrypoint + git diff helpers
+│   ├── cli/              # Command CLI entrypoint + git diff helpers
 │   ├── config/           # Env + repo config loading (Zod schemas)
 │   ├── github/           # GitHub App integration
 │   │   ├── webhook-handler.ts   # Incoming event handler + signature verification

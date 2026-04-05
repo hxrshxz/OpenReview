@@ -23,18 +23,18 @@ Prove that OpenReview can build one bounded repo-memory artifact and feed it int
    - `docs/readme.md`
    - `docs/architecture.md`
 2. Run:
-   - `npm run inspect:memory -- --cwd <repo>`
+   - `npm run openreview -- inspect memory --cwd <repo> --target worktree`
 3. Confirm the resulting artifact is bounded, readable, and based only on those fixed candidate files.
 4. Trigger a hosted review and inspect persisted local state with:
-   - `npm run inspect:runs`
+   - `npm run openreview -- inspect runs`
 5. Confirm the stored `reviewRequest` includes `memoryContext`.
 6. Run a local review:
-   - `npm run review:local -- --staged --cwd <repo>`
+   - `npm run openreview -- review --staged --cwd <repo>`
 7. Confirm the review still uses the normal OpenReview output shape while now drawing on repo-memory context.
 
 ## Pass criteria
 
 - Hosted and CLI review requests both carry bounded repo-memory context.
-- `inspect:memory` provides a direct local inspection surface for the artifact.
-- Hosted persistence exposes the same memory artifact through `inspect:runs`.
+- `openreview inspect memory` provides a direct local inspection surface for the artifact.
+- Hosted persistence exposes the same memory artifact through `openreview inspect runs`.
 - No uncontrolled repository crawl or unbounded prompt context is introduced.

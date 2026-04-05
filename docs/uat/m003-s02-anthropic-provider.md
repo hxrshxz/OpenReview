@@ -29,10 +29,10 @@ Prove that OpenReview can run through Anthropic as its first native non-OpenAI-c
    - `npm run start`
 4. Confirm health and state inspection still work:
    - `curl http://localhost:3000/healthz`
-   - `npm run inspect:runs`
+   - `npm run openreview -- inspect runs`
 5. Deliver a real or sandbox signed webhook and confirm the resulting run shows `provider: anthropic` diagnostics in local inspection state and GitHub-visible output.
 6. In a local git repo with staged changes, run:
-   - `npm run review:local -- --staged --cwd <repo>`
+   - `npm run openreview -- review --staged --cwd <repo>`
 7. Confirm the CLI output still uses the same OpenReview summary/finding structure and shows Anthropic diagnostics.
 8. If you force a bad model output or auth failure, confirm the result degrades/fails canonically instead of throwing opaque provider-native errors.
 

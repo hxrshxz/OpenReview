@@ -41,15 +41,15 @@ limits:
 
 1. In a local repo, make and stage a change under a path covered by `.openreview.yml`.
 2. Run:
-   - `npm run review:local -- --staged --cwd <repo>`
+   - `npm run openreview -- review --staged --cwd <repo>`
 3. Confirm:
    - the command exits successfully
    - output contains `OpenReview`
    - output includes summary/findings/diagnostics sections when applicable
 4. Make an unstaged change and run:
-   - `npm run review:local -- --worktree --cwd <repo>`
+   - `npm run openreview -- review --worktree --cwd <repo>`
 5. Create a feature branch with a committed change and run:
-   - `npm run review:local -- --branch main --cwd <repo>`
+   - `npm run openreview -- review --branch main --cwd <repo>`
 6. Confirm the findings stay focused on files allowed by `.openreview.yml`.
 7. If you intentionally provoke a degraded/failure path, confirm diagnostics are visible locally and secrets are not echoed.
 

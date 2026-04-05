@@ -26,8 +26,8 @@ Prove that OpenReview can switch provider paths without changing the GitHub or C
    - `npm run build`
    - `npm run start`
    - `curl http://localhost:3000/healthz`
-   - `npm run inspect:runs`
-4. Deliver a real or sandbox signed webhook and confirm the resulting run shows OpenRouter diagnostics in `inspect:runs`.
+   - `npm run openreview -- inspect runs`
+4. Deliver a real or sandbox signed webhook and confirm the resulting run shows OpenRouter diagnostics in `inspect runs`.
 5. Stop the service, switch `.env` to the OpenAI-compatible path, and set:
    - `OPENREVIEW_PROVIDER=openai-compatible`
    - `OPENAI_COMPAT_BASE_URL=<provider base url ending in /v1 if applicable>`
@@ -35,7 +35,7 @@ Prove that OpenReview can switch provider paths without changing the GitHub or C
    - `OPENAI_COMPAT_MODEL=<chosen model>`
    - `OPENAI_COMPAT_PROVIDER_NAME=<label to render in diagnostics, e.g. openai>`
 6. In a local git repo with staged changes, run:
-   - `npm run review:local -- --staged --cwd <repo>`
+   - `npm run openreview -- review --staged --cwd <repo>`
 7. Confirm the CLI output renders the selected provider/model and still uses the same OpenReview summary/finding shape.
 
 ## Pass criteria

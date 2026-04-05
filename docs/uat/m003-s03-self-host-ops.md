@@ -20,8 +20,8 @@ The supported M003/S03 self-host path is:
    - `curl http://localhost:3000/healthz`
    - `curl http://localhost:3000/readyz`
    - `curl http://localhost:3000/configz`
-   - `docker compose exec -T openreview node dist/scripts/inspect-config.js`
-   - `docker compose exec -T openreview node dist/scripts/inspect-runs.js`
+   - `docker compose exec -T openreview node dist/src/cli/index.js inspect config`
+   - `docker compose exec -T openreview node dist/src/cli/index.js inspect runs`
 
 ## Local preflight
 
@@ -48,8 +48,8 @@ The supported M003/S03 self-host path is:
    - verify the selected provider/model and configured booleans are present
    - verify no secrets, private keys, or raw tokens appear
 7. Confirm container-local inspection works:
-   - `docker compose exec -T openreview node dist/scripts/inspect-config.js`
-   - `docker compose exec -T openreview node dist/scripts/inspect-runs.js`
+   - `docker compose exec -T openreview node dist/src/cli/index.js inspect config`
+   - `docker compose exec -T openreview node dist/src/cli/index.js inspect runs`
 8. Restart the service:
    - `docker compose restart openreview`
 9. Re-run `/readyz` and the inspection commands and confirm they still work.
@@ -58,6 +58,6 @@ The supported M003/S03 self-host path is:
 
 - `docker compose up --build` boots the supported stack successfully.
 - `/healthz` returns 200 and `/readyz` returns 200 only when the runtime is actually ready.
-- `/configz` and `inspect-config.js` expose only redacted runtime/provider metadata.
-- `inspect-runs.js` remains usable before and after restart.
+- `/configz` and `openreview inspect config` expose only redacted runtime/provider metadata.
+- `openreview inspect runs` remains usable before and after restart.
 - No secrets, API keys, or private keys appear in any inspection surface.
