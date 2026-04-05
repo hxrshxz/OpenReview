@@ -65,6 +65,7 @@ interface PullRequestWebhookPayload {
   readonly pull_request?: {
     readonly number?: number;
     readonly head?: { readonly sha?: string };
+    readonly draft?: boolean;
   };
 }
 
@@ -169,6 +170,13 @@ export function createGitHubWebhookHandler(options: CreateGitHubWebhookHandlerOp
 
       if (payload.eventAction === 'pull_request' && !SUPPORTED_PULL_REQUEST_ACTIONS.has(payload.action)) {
         throw new GitHubWebhookError('UNSUPPORTED_WEBHOOK_EVENT', `Unsupported pull_request action: ${payload.action}`);
+      }
+
+      if (payload.eventAction === 'pull_request' && payload.draft) {
+        return {
+          status: 'ignored',
+          deliveryId: input.deliveryId,
+        };
       }
 
       if (payload.eventAction === 'issue_comment' && payload.ignored) {
@@ -305,6 +313,7 @@ function parsePullRequestPayload(body: string): {
   repository: string;
   pullRequestNumber: number;
   headSha: string;
+  draft: boolean;
 } {
   let payload: PullRequestWebhookPayload;
 
@@ -319,6 +328,7 @@ function parsePullRequestPayload(body: string): {
   const repository = payload.repository?.full_name;
   const pullRequestNumber = payload.pull_request?.number ?? payload.number;
   const headSha = payload.pull_request?.head?.sha;
+  const draft = payload.pull_request?.draft === true;
 
   if (
     typeof action !== 'string'
@@ -337,6 +347,7 @@ function parsePullRequestPayload(body: string): {
     repository,
     pullRequestNumber,
     headSha,
+    draft,
   };
 }
 

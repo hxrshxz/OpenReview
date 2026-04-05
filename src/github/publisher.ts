@@ -10,7 +10,11 @@ import type { ReviewResult } from '../review/review-engine.js';
 import type { ReviewPublicationRecord, ReviewRunRecord, ReviewStateStore } from '../storage/sqlite.js';
 
 const SUMMARY_MARKER = '<!-- openreview:summary -->';
+const HIDDEN_SUMMARY_BODY = SUMMARY_MARKER;
 const CHECK_RUN_NAME = 'OpenReview';
+
+const MAX_COMMENT_BODY_LENGTH = 65_000;
+const MAX_CHECK_RUN_SUMMARY_LENGTH = 10_000;
 
 const TRANSIENT_STATUS_CODES = [500, 502, 503];
 const PUBLISHER_MAX_RETRIES = 3;
@@ -95,19 +99,37 @@ export function createGitHubPublisher(options: CreateGitHubPublisherOptions): Gi
       });
       const output = createInProgressOutput(run);
 
-      const checkRunId = priorPublication?.checkRunId
-        ? (await client.updateCheckRun({
+      let checkRunId: string;
+
+      if (priorPublication?.checkRunId) {
+        try {
+          checkRunId = (await client.updateCheckRun({
             repository: run.repository,
             checkRunId: priorPublication.checkRunId,
             status: 'in_progress',
             output,
-          })).id
-        : (await client.createCheckRun({
-            repository: run.repository,
-            headSha: run.headSha,
-            status: 'in_progress',
-            output,
           })).id;
+        } catch (updateError: unknown) {
+          const status = (updateError as any)?.status ?? (updateError as any)?.response?.status;
+          if (status === 422) {
+            checkRunId = (await client.createCheckRun({
+              repository: run.repository,
+              headSha: run.headSha,
+              status: 'in_progress',
+              output,
+            })).id;
+          } else {
+            throw updateError;
+          }
+        }
+      } else {
+        checkRunId = (await client.createCheckRun({
+          repository: run.repository,
+          headSha: run.headSha,
+          status: 'in_progress',
+          output,
+        })).id;
+      }
 
       return options.store.upsertReviewPublication({
         reviewRunId,
@@ -135,10 +157,14 @@ export function createGitHubPublisher(options: CreateGitHubPublisherOptions): Gi
         && client.deleteReviewComment
       ) {
         for (const commentId of priorPublication.inlineCommentIds) {
-          await client.deleteReviewComment({
-            repository: run.repository,
-            commentId,
-          });
+          try {
+            await client.deleteReviewComment({
+              repository: run.repository,
+              commentId,
+            });
+          } catch {
+            // Comment already deleted or PR closed — ignore
+          }
         }
 
         options.store.markPublicationSuperseded(priorPublication.reviewRunId, reviewRunId);
@@ -160,30 +186,49 @@ export function createGitHubPublisher(options: CreateGitHubPublisherOptions): Gi
       const output = createCompletedOutput(result, publicationState.status, inlinePublication?.diagnostics?.message);
       const summaryBody = createSummaryComment(run, result, publicationState.status, inlinePublication?.diagnostics?.message);
 
-      const checkRunId = publicationSource?.checkRunId
-        ? (await client.updateCheckRun({
+      let checkRunId: string;
+
+      if (publicationSource?.checkRunId) {
+        try {
+          checkRunId = (await client.updateCheckRun({
             repository: run.repository,
             checkRunId: publicationSource.checkRunId,
             status: 'completed',
             conclusion: publicationState.conclusion,
             output,
-          })).id
-        : (await client.createCheckRun({
-            repository: run.repository,
-            headSha: run.headSha,
-            status: 'completed',
-            conclusion: publicationState.conclusion,
-            output,
           })).id;
+        } catch (updateError: unknown) {
+          const status = (updateError as any)?.status ?? (updateError as any)?.response?.status;
+          if (status === 422) {
+            checkRunId = (await client.createCheckRun({
+              repository: run.repository,
+              headSha: run.headSha,
+              status: 'completed',
+              conclusion: publicationState.conclusion,
+              output,
+            })).id;
+          } else {
+            throw updateError;
+          }
+        }
+      } else {
+        checkRunId = (await client.createCheckRun({
+          repository: run.repository,
+          headSha: run.headSha,
+          status: 'completed',
+          conclusion: publicationState.conclusion,
+          output,
+        })).id;
+      }
 
       // Skip the PR comment entirely when there are zero findings and the review succeeded cleanly.
       // The check run (green checkmark) is still posted above to prove the review ran.
       // Do NOT skip for degraded/partial/failure outcomes — users need to know about issues.
       const hasFindings = result.findings.length > 0;
-      const isCleanSuccess = !hasFindings && result.outcome === 'success' && publicationState.status === 'success';
+      const isCleanSuccess = !hasFindings && publicationState.status === 'success';
 
       const summaryCommentId = isCleanSuccess
-        ? (publicationSource?.summaryCommentId ?? undefined)
+        ? await hideStickyComment(client, run, publicationSource?.summaryCommentId)
         : publicationSource?.summaryCommentId
           ? (await client.updateIssueComment({
               repository: run.repository,
@@ -334,6 +379,24 @@ class OctokitPublisherClient implements GitHubPublisherClient {
   }
 }
 
+export function truncateToLimit(body: string, limit: number): string {
+  if (body.length <= limit) {
+    return body;
+  }
+
+  const truncationNote =
+    '\n\n---\n\n> **Note:** Review output was truncated due to GitHub\'s comment size limit. See the check run for full details.\n';
+
+  const searchRegion = body.slice(0, limit - truncationNote.length);
+  const lastSeparator = searchRegion.lastIndexOf('---');
+
+  if (lastSeparator > 0) {
+    return body.slice(0, lastSeparator) + truncationNote;
+  }
+
+  return body.slice(0, limit - 200) + truncationNote;
+}
+
 function requireRun(store: ReviewStateStore, reviewRunId: string): ReviewRunRecord {
   const run = store.findReviewRun(reviewRunId);
 
@@ -349,10 +412,7 @@ async function upsertStickyComment(
   run: ReviewRunRecord,
   body: string,
 ): Promise<string> {
-  const existing = (await client.listIssueComments({
-    repository: run.repository,
-    issueNumber: run.pullRequestNumber,
-  })).find((comment) => comment.body.includes(SUMMARY_MARKER));
+  const existing = await findStickyComment(client, run);
 
   if (existing) {
     return (await client.updateIssueComment({
@@ -367,6 +427,34 @@ async function upsertStickyComment(
     issueNumber: run.pullRequestNumber,
     body,
   })).id;
+}
+
+async function hideStickyComment(
+  client: GitHubPublisherClient,
+  run: ReviewRunRecord,
+  summaryCommentId?: string,
+): Promise<string | undefined> {
+  const commentId = summaryCommentId ?? (await findStickyComment(client, run))?.id;
+
+  if (!commentId) {
+    return undefined;
+  }
+
+  return (await client.updateIssueComment({
+    repository: run.repository,
+    commentId,
+    body: HIDDEN_SUMMARY_BODY,
+  })).id;
+}
+
+async function findStickyComment(
+  client: GitHubPublisherClient,
+  run: ReviewRunRecord,
+): Promise<{ id: string; body: string } | undefined> {
+  return (await client.listIssueComments({
+    repository: run.repository,
+    issueNumber: run.pullRequestNumber,
+  })).find((comment) => comment.body.includes(SUMMARY_MARKER));
 }
 
 function sanitizeTableCell(value: string): string {
@@ -394,9 +482,71 @@ function createCompletedOutput(
 
   return {
     title: titles[status] ?? 'OpenReview',
-    summary: result.summary,
-    text: renderFindingsAndDiagnostics(result, inlineDiagnosticsMessage),
+    summary: createCheckRunSummary(result),
+    text: truncateToLimit(renderFindingsAndDiagnostics(result, inlineDiagnosticsMessage), MAX_COMMENT_BODY_LENGTH),
   };
+}
+
+function createCheckRunSummary(result: ReviewResult): string {
+  const sections = [result.summary];
+
+  if (result.findings.length === 0) {
+    return truncateSummarySections(sections);
+  }
+
+  const baseSections = [result.summary, '', 'Findings:'];
+  const findingLines: string[] = [];
+
+  const sortedFindings = [...result.findings].sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
+
+  for (const finding of sortedFindings) {
+    const findingLine = `- [${finding.severity.toUpperCase()}] ${finding.path}:${finding.line} ${finding.title}`;
+    const nextSections = [...baseSections, ...findingLines, findingLine];
+
+    if (nextSections.join('\n').length > MAX_CHECK_RUN_SUMMARY_LENGTH) {
+      break;
+    }
+
+    findingLines.push(findingLine);
+  }
+
+  let omittedFindings = sortedFindings.length - findingLines.length;
+  while (omittedFindings > 0 && findingLines.length > 0) {
+    const candidateSections = [
+      ...baseSections,
+      ...findingLines,
+      '',
+      createOmittedFindingsSummary(omittedFindings),
+    ];
+
+    if (candidateSections.join('\n').length <= MAX_CHECK_RUN_SUMMARY_LENGTH) {
+      break;
+    }
+
+    findingLines.pop();
+    omittedFindings += 1;
+  }
+
+  const finalSections = [...baseSections, ...findingLines];
+  if (omittedFindings > 0) {
+    finalSections.push('', createOmittedFindingsSummary(omittedFindings));
+  }
+
+  return truncateSummarySections(finalSections);
+}
+
+function createOmittedFindingsSummary(omittedFindings: number): string {
+  return `... plus ${omittedFindings} more finding${omittedFindings === 1 ? '' : 's'} omitted from the summary.`;
+}
+
+function truncateSummarySections(sections: string[]): string {
+  const summary = sections.join('\n');
+
+  if (summary.length <= MAX_CHECK_RUN_SUMMARY_LENGTH) {
+    return summary;
+  }
+
+  return `${summary.slice(0, MAX_CHECK_RUN_SUMMARY_LENGTH - 24)}\n\n... summary truncated.`;
 }
 
 function createSummaryComment(
@@ -446,7 +596,7 @@ function createSummaryComment(
     '<sub>Powered by <b>OpenReview</b> — automated AI code review</sub>',
   );
 
-  return sections.join('\n');
+  return truncateToLimit(sections.join('\n'), MAX_COMMENT_BODY_LENGTH);
 }
 
 function renderFindingsSection(result: ReviewResult): string {

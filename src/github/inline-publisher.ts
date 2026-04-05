@@ -49,41 +49,61 @@ export function createInlineFindingPublisher(options: {
       const sorted = [...input.reviewResult.findings].sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
       const budgeted = input.maxComments ? sorted.slice(0, input.maxComments) : sorted;
 
+      // Map findings to diff positions, collecting unmapped ones upfront
+      const mappedFindings: Array<{
+        finding: (typeof budgeted)[number];
+        diffPosition: NonNullable<ReturnType<typeof mapFindingToDiff>>;
+      }> = [];
+
       for (const finding of budgeted) {
         const mapped = mapFindingToDiff(input.reviewRequest, finding);
-
         if (!mapped) {
           unmappedFindings.push({
             path: finding.path,
             line: finding.line,
             title: finding.title,
           });
-          continue;
+        } else {
+          mappedFindings.push({ finding, diffPosition: mapped });
         }
+      }
 
-        try {
-          const comment = await options.client.createReviewComment({
-            repository: input.repository,
-            pullRequestNumber: input.pullRequestNumber,
-            headSha: input.headSha,
-            path: mapped.path,
-            line: mapped.line,
-            side: mapped.side,
-            body: renderInlineFindingBody(finding),
-          });
+      // Process inline comments in batches of 5 for performance
+      const BATCH_SIZE = 5;
 
-          inlineComments.push({
-            commentId: comment.id,
-            path: mapped.path,
-            line: mapped.line,
-          });
-        } catch (error) {
-          failedComments.push({
-            path: mapped.path,
-            line: mapped.line,
-            title: finding.title,
-            error: error instanceof Error ? error.message : String(error),
-          });
+      for (let i = 0; i < mappedFindings.length; i += BATCH_SIZE) {
+        const batch = mappedFindings.slice(i, i + BATCH_SIZE);
+        const batchResults = await Promise.allSettled(
+          batch.map(async ({ finding, diffPosition }) => {
+            const comment = await options.client.createReviewComment({
+              repository: input.repository,
+              pullRequestNumber: input.pullRequestNumber,
+              headSha: input.headSha,
+              path: diffPosition.path,
+              line: diffPosition.line,
+              side: diffPosition.side,
+              body: renderInlineFindingBody(finding),
+            });
+            return { finding, commentId: comment.id, path: diffPosition.path, line: diffPosition.line };
+          }),
+        );
+
+        for (const [j, result] of batchResults.entries()) {
+          if (result.status === 'fulfilled') {
+            inlineComments.push({
+              commentId: result.value.commentId,
+              path: result.value.path,
+              line: result.value.line,
+            });
+          } else {
+            const entry = batch[j]!;
+            failedComments.push({
+              path: entry.diffPosition.path,
+              line: entry.diffPosition.line,
+              title: entry.finding.title,
+              error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+            });
+          }
         }
       }
 

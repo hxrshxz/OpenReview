@@ -8,8 +8,8 @@ function shieldsEncode(text: string): string {
 export function severityBadge(severity: string): string {
   const colors: Record<string, string> = {
     critical: 'b31a1a',
-    high: 'db6d28',
-    medium: 'dbab09',
+    high: 'ffb347',
+    medium: 'ffd33d',
     low: '1a7f37',
     nit: '656d76',
   };
