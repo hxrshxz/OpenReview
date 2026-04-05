@@ -48,7 +48,7 @@ Optional packaging proof:
 8. In a local git repo with `.openreview.yml`, run:
    - `npm run openreview -- review --staged --cwd <repo>`
    - `npm run openreview -- review --worktree --cwd <repo>`
-   - `npm run openreview -- review --branch main --cwd <repo>`
+   - `npm run openreview -- review --committed --base main --cwd <repo>`
 9. Confirm all modes render findings/diagnostics locally and do not leak secrets.
 
 ## Pass criteria
@@ -57,5 +57,5 @@ Optional packaging proof:
 - `/healthz` responds over HTTP.
 - Signed webhook delivery reaches the running service and persists run/publication state.
 - `npm run openreview -- inspect runs` reflects the same state visible in GitHub surfaces.
-- The local CLI path works from the assembled system in staged/worktree/branch modes.
+- The local CLI path works from the assembled system in staged/worktree/committed modes.
 - No secrets appear in logs, CLI output, comments, checks, or inspection output.

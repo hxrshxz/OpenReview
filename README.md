@@ -69,8 +69,11 @@ OPENROUTER_API_KEY=sk-... \
 OPENROUTER_MODEL=anthropic/claude-3.5-sonnet \
 npm run openreview -- review --staged
 
-# Or review against a branch
-npm run openreview -- review --branch main
+# Or review committed changes relative to main
+npm run openreview -- review --committed --base main
+
+# Or review committed plus tracked uncommitted changes relative to origin/main as JSON
+npm run openreview -- review --all --base origin/main --format json
 ```
 
 That's it. No webhook, no app, no infra.
@@ -154,15 +157,17 @@ Add `.openreview.yml` to your repo root:
 ```yaml
 # Optional — all fields have defaults
 instructions: "Focus on security vulnerabilities and performance regressions."
-include:
-  - "src/**"
-  - "lib/**"
-exclude:
-  - "**/*.test.ts"
-  - "**/*.spec.ts"
-  - "dist/**"
-maxFiles: 20          # default: 30
-maxDiffLines: 500     # default: 1000
+paths:
+  include:
+    - "src/**"
+    - "lib/**"
+  exclude:
+    - "**/*.test.ts"
+    - "**/*.spec.ts"
+    - "dist/**"
+limits:
+  maxFiles: 20          # default: 30
+  maxDiffLines: 500     # default: 1000
 ```
 
 The file is read from the repo at review time — no server restart needed.
@@ -227,8 +232,17 @@ npm run openreview -- inspect runs
 
 Options:
   --staged          Review staged changes (git diff --cached)
-  --worktree        Review all uncommitted changes (git diff HEAD)
-  --branch <name>   Review diff between current branch and <name>
+  --worktree        Review unstaged tracked changes (git diff)
+  --committed       Review committed changes relative to --base <ref>
+  --all             Review all tracked changes relative to --base <ref>
+  --base <ref>      Base ref for --committed or --all
+  --format <mode>   Output mode: text, json, or agent
+
+Examples:
+  npm run openreview -- review --staged
+  npm run openreview -- review --committed --base main
+  npm run openreview -- review --all --base origin/main --format json
+  npm run openreview -- review --worktree --format agent
 ```
 
 Output is printed to stdout. No GitHub credentials required.
