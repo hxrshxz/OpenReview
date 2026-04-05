@@ -16,10 +16,11 @@ import {
   withProviderDefaults,
 } from './provider-helpers.js';
 import { parseReviewResult } from './schema.js';
+import { withRetry, HttpStatusError } from '../shared/retry.js';
 
-const DEFAULT_TIMEOUT_MS = 15_000;
-const DEFAULT_MAX_RETRIES = 1;
-const DEFAULT_MAX_TOKENS = 1024;
+const DEFAULT_TIMEOUT_MS = 360_000;
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_MAX_TOKENS = 8192;
 
 interface AnthropicResponse {
   readonly content?: ReadonlyArray<{
@@ -85,91 +86,96 @@ class AnthropicReviewProvider implements ReviewProvider {
       });
     }
 
-    let lastError: unknown;
+    const startedAt = Date.now();
 
-    for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
-      const startedAt = Date.now();
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      const result = await withRetry(
+        async () => {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
+
+          try {
+            const response = await this.fetchImpl(this.apiUrl!, {
+              method: 'POST',
+              headers: {
+                'x-api-key': this.apiKey!,
+                'anthropic-version': this.anthropicVersion,
+                'content-type': 'application/json',
+              },
+              body: JSON.stringify({
+                model: this.model,
+                max_tokens: this.maxTokens,
+                system: prompt.system,
+                messages: [
+                  {
+                    role: 'user',
+                    content: prompt.user,
+                  },
+                ],
+              }),
+              signal: controller.signal,
+            });
+
+            clearTimeout(timeoutId);
+
+            if (!response.ok) {
+              const headers: Record<string, string> = {};
+              response.headers.forEach((value, key) => { headers[key] = value; });
+              throw new HttpStatusError(response.status, `Anthropic returned HTTP ${response.status}`, headers);
+            }
+
+            return response;
+          } catch (error) {
+            clearTimeout(timeoutId);
+            throw error;
+          }
+        },
+        { maxRetries: this.maxRetries },
+      );
+
+      const latencyMs = Date.now() - startedAt;
+      const payload = (await result.json()) as AnthropicResponse;
+      const usage = toAnthropicUsage(payload.usage);
+      const textBlocks = (payload.content ?? []).filter((block) => block.type === 'text');
+      const content = extractTextContent(textBlocks.map((block) => block.text ?? ''));
+
+      if (!content) {
+        return this.createMalformedOutputResult({ latencyMs, usage });
+      }
 
       try {
-        const response = await this.fetchImpl(this.apiUrl!, {
-          method: 'POST',
-          headers: {
-            'x-api-key': this.apiKey!,
-            'anthropic-version': this.anthropicVersion,
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: this.model,
-            max_tokens: this.maxTokens,
-            system: prompt.system,
-            messages: [
-              {
-                role: 'user',
-                content: prompt.user,
-              },
-            ],
-          }),
-          signal: controller.signal,
-        });
+        const parsed = parseReviewResult(JSON.parse(stripMarkdownFence(content)));
+        const providerDiagnostics: ReviewDiagnostics = {
+          provider: this.name,
+          model: this.model,
+          latencyMs,
+          ...(usage ? { usage } : {}),
+        };
 
-        clearTimeout(timeoutId);
-
-        const latencyMs = Date.now() - startedAt;
-
-        if (!response.ok) {
-          if (attempt < this.maxRetries && response.status >= 500) {
-            continue;
-          }
-
-          return this.createFailureResult({
-            latencyMs,
-            errorCode: 'PROVIDER_REQUEST_FAILED',
-            message: 'Provider request failed',
-            warnings: [`Anthropic returned HTTP ${response.status}`],
-          });
-        }
-
-        const payload = (await response.json()) as AnthropicResponse;
-        const usage = toAnthropicUsage(payload.usage);
-        const textBlocks = (payload.content ?? []).filter((block) => block.type === 'text');
-        const content = extractTextContent(textBlocks.map((block) => block.text ?? ''));
-
-        if (!content) {
-          return this.createMalformedOutputResult({ latencyMs, usage });
-        }
-
-        try {
-          const parsed = parseReviewResult(JSON.parse(stripMarkdownFence(content)));
-          const providerDiagnostics: ReviewDiagnostics = {
-            provider: this.name,
-            model: this.model,
-            latencyMs,
-            ...(usage ? { usage } : {}),
-          };
-
-          return withDiagnostics(parsed, providerDiagnostics);
-        } catch {
-          return this.createMalformedOutputResult({ latencyMs, usage });
-        }
-      } catch (error) {
-        clearTimeout(timeoutId);
-        lastError = error;
-
-        if (attempt < this.maxRetries) {
-          continue;
-        }
+        return withDiagnostics(parsed, providerDiagnostics);
+      } catch {
+        return this.createMalformedOutputResult({ latencyMs, usage });
       }
+    } catch (error) {
+      const latencyMs = Date.now() - startedAt;
+      const errorMessage = error instanceof Error ? error.message : String(error);
+
+      if (error instanceof HttpStatusError) {
+        return this.createFailureResult({
+          latencyMs,
+          errorCode: 'PROVIDER_REQUEST_FAILED',
+          message: 'Provider request failed',
+          warnings: [`Anthropic returned HTTP ${error.status}`],
+        });
+      }
+
+      return this.createFailureResult({
+        latencyMs,
+        errorCode: 'PROVIDER_REQUEST_FAILED',
+        message: 'Provider request failed',
+        warnings: [`Anthropic request failed: ${errorMessage}`],
+      });
     }
-
-    void lastError;
-
-    return this.createFailureResult({
-      errorCode: 'PROVIDER_REQUEST_FAILED',
-      message: 'Provider request failed',
-      warnings: ['Anthropic request did not complete successfully'],
-    });
   }
 
   private getConfigIssue(): string | null {

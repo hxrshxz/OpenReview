@@ -16,10 +16,11 @@ import {
   withProviderDefaults,
 } from './provider-helpers.js';
 import { parseReviewResult } from './schema.js';
+import { withRetry } from '../shared/retry.js';
 
 const DEFAULT_MODEL = 'anthropic.claude-3-5-sonnet-20241022-v2:0';
-const DEFAULT_MAX_RETRIES = 1;
-const DEFAULT_MAX_TOKENS = 4096;
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_MAX_TOKENS = 8192;
 
 interface BedrockAnthropicResponse {
   readonly content?: ReadonlyArray<{
@@ -95,65 +96,59 @@ class BedrockReviewProvider implements ReviewProvider {
       ],
     };
 
-    let lastError: unknown;
+    const startedAt = Date.now();
 
-    for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
-      const startedAt = Date.now();
+    try {
+      const response = await withRetry(
+        async () => {
+          const command = new InvokeModelCommand({
+            modelId: this.model,
+            contentType: 'application/json',
+            accept: 'application/json',
+            body: Buffer.from(JSON.stringify(requestBody)),
+          });
+
+          return client.send(command);
+        },
+        { maxRetries: this.maxRetries },
+      );
+
+      const latencyMs = Date.now() - startedAt;
+      const rawBody = Buffer.from(response.body).toString('utf-8');
+      const payload = JSON.parse(rawBody) as BedrockAnthropicResponse;
+
+      const usage = toAnthropicUsage(payload.usage);
+      const textBlocks = (payload.content ?? []).filter((block) => block.type === 'text');
+      const content = extractTextContent(textBlocks.map((block) => block.text ?? ''));
+
+      if (!content) {
+        return this.createMalformedOutputResult({ latencyMs, usage });
+      }
 
       try {
-        const command = new InvokeModelCommand({
-          modelId: this.model,
-          contentType: 'application/json',
-          accept: 'application/json',
-          body: Buffer.from(JSON.stringify(requestBody)),
-        });
+        const parsed = parseReviewResult(JSON.parse(stripMarkdownFence(content)));
+        const providerDiagnostics: ReviewDiagnostics = {
+          provider: this.name,
+          model: this.model,
+          latencyMs,
+          ...(usage ? { usage } : {}),
+        };
 
-        const response = await client.send(command);
-        const latencyMs = Date.now() - startedAt;
-
-        const rawBody = Buffer.from(response.body).toString('utf-8');
-        const payload = JSON.parse(rawBody) as BedrockAnthropicResponse;
-
-        const usage = toAnthropicUsage(payload.usage);
-        const textBlocks = (payload.content ?? []).filter((block) => block.type === 'text');
-        const content = extractTextContent(textBlocks.map((block) => block.text ?? ''));
-
-        if (!content) {
-          return this.createMalformedOutputResult({ latencyMs, usage });
-        }
-
-        try {
-          const parsed = parseReviewResult(JSON.parse(stripMarkdownFence(content)));
-          const providerDiagnostics: ReviewDiagnostics = {
-            provider: this.name,
-            model: this.model,
-            latencyMs,
-            ...(usage ? { usage } : {}),
-          };
-
-          return withDiagnostics(parsed, providerDiagnostics);
-        } catch {
-          return this.createMalformedOutputResult({ latencyMs, usage });
-        }
-      } catch (error) {
-        lastError = error;
-
-        if (attempt < this.maxRetries) {
-          continue;
-        }
+        return withDiagnostics(parsed, providerDiagnostics);
+      } catch {
+        return this.createMalformedOutputResult({ latencyMs, usage });
       }
+    } catch (error) {
+      const latencyMs = Date.now() - startedAt;
+      const errorMessage = error instanceof Error ? error.message : String(error);
+
+      return this.createFailureResult({
+        latencyMs,
+        errorCode: 'PROVIDER_REQUEST_FAILED',
+        message: 'Provider request failed',
+        warnings: [`Bedrock invocation failed: ${errorMessage}`],
+      });
     }
-
-    void lastError;
-
-    const errorMessage =
-      lastError instanceof Error ? lastError.message : String(lastError);
-
-    return this.createFailureResult({
-      errorCode: 'PROVIDER_REQUEST_FAILED',
-      message: 'Provider request failed',
-      warnings: [`Bedrock invocation failed: ${errorMessage}`],
-    });
   }
 
   private getConfigIssue(): string | null {

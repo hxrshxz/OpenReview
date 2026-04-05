@@ -16,9 +16,10 @@ import {
   withProviderDefaults,
 } from './provider-helpers.js';
 import { parseReviewResult } from './schema.js';
+import { withRetry, HttpStatusError } from '../shared/retry.js';
 
-const DEFAULT_TIMEOUT_MS = 15_000;
-const DEFAULT_MAX_RETRIES = 1;
+const DEFAULT_TIMEOUT_MS = 360_000;
+const DEFAULT_MAX_RETRIES = 2;
 const TOKEN_EXPIRY_BUFFER_S = 60;
 
 const COPILOT_TOKEN_URL = 'https://api.github.com/copilot_internal/v2/token';
@@ -86,93 +87,98 @@ class CopilotReviewProvider implements ReviewProvider {
       });
     }
 
-    let lastError: unknown;
+    const startedAt = Date.now();
 
-    for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
-      const startedAt = Date.now();
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      const result = await withRetry(
+        async () => {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
+
+          try {
+            const copilotToken = await this.getCopilotToken();
+            const response = await this.fetchImpl(COPILOT_COMPLETIONS_URL, {
+              method: 'POST',
+              headers: {
+                authorization: `Bearer ${copilotToken}`,
+                'content-type': 'application/json',
+              },
+              body: JSON.stringify({
+                model: this.model,
+                temperature: 0,
+                messages: [
+                  {
+                    role: 'system',
+                    content: prompt.system,
+                  },
+                  {
+                    role: 'user',
+                    content: prompt.user,
+                  },
+                ],
+              }),
+              signal: controller.signal,
+            });
+
+            clearTimeout(timeoutId);
+
+            if (!response.ok) {
+              const headers: Record<string, string> = {};
+              response.headers.forEach((value, key) => { headers[key] = value; });
+              throw new HttpStatusError(response.status, `Copilot returned HTTP ${response.status}`, headers);
+            }
+
+            return response;
+          } catch (error) {
+            clearTimeout(timeoutId);
+            throw error;
+          }
+        },
+        { maxRetries: this.maxRetries },
+      );
+
+      const latencyMs = Date.now() - startedAt;
+      const payload = (await result.json()) as OpenAICompatibleResponse;
+      const usage = toOpenAICompatibleUsage(payload.usage);
+      const content = extractTextContent(payload.choices?.[0]?.message?.content);
+
+      if (!content) {
+        return this.createMalformedOutputResult({ latencyMs, usage });
+      }
 
       try {
-        const copilotToken = await this.getCopilotToken();
-        const response = await this.fetchImpl(COPILOT_COMPLETIONS_URL, {
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${copilotToken}`,
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: this.model,
-            temperature: 0,
-            messages: [
-              {
-                role: 'system',
-                content: prompt.system,
-              },
-              {
-                role: 'user',
-                content: prompt.user,
-              },
-            ],
-          }),
-          signal: controller.signal,
-        });
+        const parsed = parseReviewResult(JSON.parse(stripMarkdownFence(content)));
+        const providerDiagnostics: ReviewDiagnostics = {
+          provider: this.name,
+          model: this.model,
+          latencyMs,
+          ...(usage ? { usage } : {}),
+        };
 
-        clearTimeout(timeoutId);
-
-        const latencyMs = Date.now() - startedAt;
-
-        if (!response.ok) {
-          if (attempt < this.maxRetries && response.status >= 500) {
-            continue;
-          }
-
-          return this.createFailureResult({
-            latencyMs,
-            errorCode: 'PROVIDER_REQUEST_FAILED',
-            message: 'Provider request failed',
-            warnings: [`Copilot returned HTTP ${response.status}`],
-          });
-        }
-
-        const payload = (await response.json()) as OpenAICompatibleResponse;
-        const usage = toOpenAICompatibleUsage(payload.usage);
-        const content = extractTextContent(payload.choices?.[0]?.message?.content);
-
-        if (!content) {
-          return this.createMalformedOutputResult({ latencyMs, usage });
-        }
-
-        try {
-          const parsed = parseReviewResult(JSON.parse(stripMarkdownFence(content)));
-          const providerDiagnostics: ReviewDiagnostics = {
-            provider: this.name,
-            model: this.model,
-            latencyMs,
-            ...(usage ? { usage } : {}),
-          };
-
-          return withDiagnostics(parsed, providerDiagnostics);
-        } catch {
-          return this.createMalformedOutputResult({ latencyMs, usage });
-        }
-      } catch (error) {
-        clearTimeout(timeoutId);
-        lastError = error;
-
-        if (attempt < this.maxRetries) {
-          continue;
-        }
+        return withDiagnostics(parsed, providerDiagnostics);
+      } catch {
+        return this.createMalformedOutputResult({ latencyMs, usage });
       }
+    } catch (error) {
+      const latencyMs = Date.now() - startedAt;
+      const errorMessage = error instanceof Error ? error.message : String(error);
+
+      if (error instanceof HttpStatusError) {
+        return this.createFailureResult({
+          latencyMs,
+          errorCode: 'PROVIDER_REQUEST_FAILED',
+          message: 'Provider request failed',
+          warnings: [`Copilot returned HTTP ${error.status}`],
+        });
+      }
+
+      return this.createFailureResult({
+        latencyMs,
+        errorCode: 'PROVIDER_REQUEST_FAILED',
+        message: 'Provider request failed',
+        warnings: [`Copilot request failed: ${errorMessage}`],
+      });
     }
-
-    void lastError;
-
-    return this.createFailureResult({
-      errorCode: 'PROVIDER_REQUEST_FAILED',
-      message: 'Provider request failed',
-      warnings: ['Copilot request did not complete successfully'],
-    });
   }
 
   private async getCopilotToken(): Promise<string> {
