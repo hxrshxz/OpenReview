@@ -105,6 +105,7 @@ class AnthropicReviewProvider implements ReviewProvider {
               body: JSON.stringify({
                 model: this.model,
                 max_tokens: this.maxTokens,
+                temperature: 0,
                 system: prompt.system,
                 messages: [
                   {

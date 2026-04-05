@@ -1,3 +1,4 @@
+import type { Env } from '../config/env.js';
 import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime';
 import {
   REVIEW_DEGRADED_SUMMARY,
@@ -34,12 +35,7 @@ interface BedrockAnthropicResponse {
 }
 
 export interface BedrockProviderOptions {
-  readonly env: {
-    readonly AWS_ACCESS_KEY_ID: string | undefined;
-    readonly AWS_SECRET_ACCESS_KEY: string | undefined;
-    readonly AWS_REGION: string;
-    readonly BEDROCK_MODEL: string | undefined;
-  };
+  readonly env: Pick<Env, 'AWS_ACCESS_KEY_ID' | 'AWS_SECRET_ACCESS_KEY' | 'AWS_REGION' | 'BEDROCK_MODEL'>;
 }
 
 export function createBedrockProvider(options: BedrockProviderOptions): ReviewProvider {
@@ -87,6 +83,7 @@ class BedrockReviewProvider implements ReviewProvider {
     const requestBody = {
       anthropic_version: 'bedrock-2023-05-31',
       max_tokens: this.maxTokens,
+      temperature: 0,
       system: prompt.system,
       messages: [
         {

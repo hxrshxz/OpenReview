@@ -1,3 +1,4 @@
+import type { Env } from '../config/env.js';
 import { GoogleAuth } from 'google-auth-library';
 import {
   REVIEW_DEGRADED_SUMMARY,
@@ -40,12 +41,7 @@ interface VertexResponse {
 }
 
 export interface VertexProviderOptions {
-  readonly env: {
-    readonly VERTEX_PROJECT: string | undefined;
-    readonly VERTEX_REGION: string;
-    readonly VERTEX_MODEL: string | undefined;
-    readonly VERTEX_SERVICE_ACCOUNT_JSON: string | undefined;
-  };
+  readonly env: Pick<Env, 'VERTEX_PROJECT' | 'VERTEX_REGION' | 'VERTEX_MODEL' | 'VERTEX_SERVICE_ACCOUNT_JSON'>;
   readonly fetch?: typeof globalThis.fetch;
   readonly timeoutMs?: number;
   readonly maxRetries?: number;
@@ -90,11 +86,12 @@ class VertexReviewProvider implements ReviewProvider {
     let token: string | null | undefined;
 
     try {
+      const credentials = this.serviceAccountJson
+        ? (JSON.parse(this.serviceAccountJson) as object)
+        : undefined;
       const auth = new GoogleAuth({
-        credentials: this.serviceAccountJson
-          ? (JSON.parse(this.serviceAccountJson) as object)
-          : undefined,
         scopes: ['https://www.googleapis.com/auth/cloud-platform'],
+        ...(credentials ? { credentials } : {}),
       });
       token = await auth.getAccessToken();
     } catch (error) {
@@ -134,8 +131,15 @@ class VertexReviewProvider implements ReviewProvider {
                   },
                 ],
                 generationConfig: {
+                  temperature: 0,
                   responseMimeType: 'application/json',
                 },
+                safetySettings: [
+                  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+                  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+                  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+                  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+                ],
               }),
               signal: controller.signal,
             });

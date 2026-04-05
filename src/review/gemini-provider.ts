@@ -79,7 +79,7 @@ class GeminiReviewProvider implements ReviewProvider {
       });
     }
 
-    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent?key=${this.apiKey}`;
+    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent`;
     const startedAt = Date.now();
 
     try {
@@ -92,7 +92,8 @@ class GeminiReviewProvider implements ReviewProvider {
             const response = await this.fetchImpl(apiUrl, {
               method: 'POST',
               headers: {
-                'content-type': 'application/json',
+                'Content-Type': 'application/json',
+                'x-goog-api-key': this.apiKey!,
               },
               body: JSON.stringify({
                 systemInstruction: {
@@ -104,8 +105,15 @@ class GeminiReviewProvider implements ReviewProvider {
                   },
                 ],
                 generationConfig: {
+                  temperature: 0,
                   responseMimeType: 'application/json',
                 },
+                safetySettings: [
+                  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+                  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+                  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+                  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+                ],
               }),
               signal: controller.signal,
             });
