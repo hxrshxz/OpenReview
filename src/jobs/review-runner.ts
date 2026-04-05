@@ -90,11 +90,7 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
       const pipelineTimer = setTimeout(() => pipelineAbort.abort(), PIPELINE_TIMEOUT_MS);
 
       try {
-        await options.onRunCreated?.(run);
-
-        if (pipelineAbort.signal.aborted) {
-          throw new ReviewRunnerError('GITHUB_PR_CONTEXT_FAILED', 'Review pipeline timed out');
-        }
+        try { await options.onRunCreated?.(run); } catch { /* lifecycle callback failure should not crash pipeline */ }
 
         const reviewRequest = await buildGitHubReviewRequest({
           client,
@@ -119,21 +115,38 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
         });
 
         if (options.reviewEngine) {
-          if (pipelineAbort.signal.aborted) {
-            throw new ReviewRunnerError('GITHUB_PR_CONTEXT_FAILED', 'Review pipeline timed out');
-          }
-
           const scannerInput = {
             diff: reviewRequest.diff,
             files: reviewRequest.files,
             osvClient: options.osvClient,
           };
 
-          const [reviewResult, secretFindings, depVulnerabilities] = await Promise.all([
-            options.reviewEngine.review(reviewRequest),
-            Promise.resolve(scanDiffForSecrets(scannerInput.diff)),
-            runDependencyScanner(scannerInput),
-          ]);
+          // Create a timeout promise that rejects when the abort signal fires
+          const timeoutPromise = new Promise<never>((_, reject) => {
+            pipelineAbort.signal.addEventListener('abort', () => {
+              reject(new Error('Review pipeline timed out'));
+            });
+          });
+
+          // Run review + scanners with allSettled (don't fail-fast on scanner errors)
+          const settledResults = await Promise.race([
+            Promise.allSettled([
+              options.reviewEngine.review(reviewRequest),
+              Promise.resolve(scanDiffForSecrets(scannerInput.diff)),
+              runDependencyScanner(scannerInput),
+            ]),
+            timeoutPromise,
+          ]) as [PromiseSettledResult<ReviewResult>, PromiseSettledResult<SecretDetectionResult[]>, PromiseSettledResult<DependencyVulnerability[]>];
+
+          const reviewResult = settledResults[0].status === 'fulfilled'
+            ? settledResults[0].value
+            : createPipelineFailureResult(settledResults[0].reason);
+          const secretFindings = settledResults[1].status === 'fulfilled'
+            ? settledResults[1].value
+            : [];
+          const depVulnerabilities = settledResults[2].status === 'fulfilled'
+            ? settledResults[2].value
+            : [];
 
           const mergedResult = mergeSecurityScannerFindings(reviewResult, secretFindings, depVulnerabilities);
 
@@ -178,6 +191,20 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
       } finally {
         clearTimeout(pipelineTimer);
       }
+    },
+  };
+}
+
+function createPipelineFailureResult(reason: unknown): ReviewResult {
+  const message = reason instanceof Error ? reason.message : String(reason);
+  return {
+    outcome: 'failure',
+    summary: 'OpenReview could not complete the review.',
+    findings: [],
+    diagnostics: {
+      errorCode: 'PROVIDER_REQUEST_FAILED',
+      message,
+      warnings: [`Review engine failed: ${message}`],
     },
   };
 }
@@ -263,16 +290,25 @@ function mergeSecurityScannerFindings(
     ...depVulnerabilities.map(depVulnToFinding),
   ];
 
-  // Build a lookup for scanner findings by file+line to detect overlaps
+  // Build a set of scanner fingerprints using path:line:category-prefix
   const scannerKeys = new Set(
-    scannerFindings.map((f) => `${f.path}:${f.line}`),
+    scannerFindings.map((f) => {
+      const category = f.title.toLowerCase().includes('secret') ? 'secret' : 'dep';
+      return `${f.path}:${f.line}:${category}`;
+    }),
   );
 
-  // Filter LLM findings that overlap with scanner findings on same file+line
-  // (scanner findings are authoritative, so they win)
-  const dedupedLlmFindings = reviewResult.findings.filter(
-    (f) => !scannerKeys.has(`${f.path}:${f.line}`),
-  );
+  // Only remove LLM findings that match on path:line AND are about secrets/dependencies
+  const dedupedLlmFindings = reviewResult.findings.filter((f) => {
+    const isSecurityRelated =
+      /secret|credential|password|api.key|token|vulnerability|cve/i.test(
+        f.title + ' ' + (f.body ?? ''),
+      );
+    if (!isSecurityRelated) return true; // Keep non-security LLM findings even on same line
+    const secretKey = `${f.path}:${f.line}:secret`;
+    const depKey = `${f.path}:${f.line}:dep`;
+    return !scannerKeys.has(secretKey) && !scannerKeys.has(depKey);
+  });
 
   const merged = [...scannerFindings, ...dedupedLlmFindings].sort(
     (a, b) => severityRank[a.severity] - severityRank[b.severity],

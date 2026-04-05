@@ -21,11 +21,26 @@ export const SECRET_RULES: readonly SecretRule[] = [
   { id: 'private-key-pem', description: 'PEM Private Key', pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/, severity: 'critical' },
   // Slack
   { id: 'slack-token', description: 'Slack Token', pattern: /xox[bpsa]-[0-9]{10,}-[A-Za-z0-9-]{10,}/, severity: 'critical' },
-  { id: 'slack-webhook', description: 'Slack Webhook URL', pattern: /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]{8,}\/B[A-Z0-9]{8,}\/[A-Za-z0-9]{20,}/, severity: 'high' },
+  { id: 'slack-webhook', description: 'Slack Webhook URL', pattern: /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]{8,}\/B[A-Z0-9]{8,}\/[A-Za-z0-9]{24,}/, severity: 'high' },
   // Stripe
   { id: 'stripe-key', description: 'Stripe Secret/Restricted Key', pattern: /[sr]k_live_[A-Za-z0-9]{20,}/, severity: 'critical' },
+  // OpenAI
+  { id: 'openai-api-key', description: 'OpenAI API Key', pattern: /sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}/, severity: 'critical' },
+  { id: 'openai-api-key-v2', description: 'OpenAI API Key (v2)', pattern: /sk-(?:proj-)?[A-Za-z0-9_-]{40,}/, severity: 'critical' },
+  // Anthropic
+  { id: 'anthropic-api-key', description: 'Anthropic API Key', pattern: /sk-ant-[A-Za-z0-9_-]{90,}/, severity: 'critical' },
+  // Google
+  { id: 'google-api-key', description: 'Google API Key', pattern: /AIza[0-9A-Za-z_-]{35}/, severity: 'high' },
+  // Slack Bot Token
+  { id: 'slack-bot-token', description: 'Slack Bot Token', pattern: /xoxb-[0-9]{10,}-[0-9]{10,}-[A-Za-z0-9]{24,}/, severity: 'critical' },
+  // Discord
+  { id: 'discord-token', description: 'Discord Bot Token', pattern: /[MN][A-Za-z\d]{23,}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,}/, severity: 'critical' },
+  // Supabase
+  { id: 'supabase-key', description: 'Supabase Service Key', pattern: /sbp_[a-f0-9]{40}/, severity: 'high' },
+  // Mailchimp
+  { id: 'mailchimp-api-key', description: 'Mailchimp API Key', pattern: /[0-9a-f]{32}-us[0-9]{1,2}/, severity: 'high' },
   // Twilio
-  { id: 'twilio-key', description: 'Twilio API Key', pattern: /SK[0-9a-fA-F]{32}/, severity: 'high' },
+  { id: 'twilio-key', description: 'Twilio API Key', pattern: /\bSK[0-9a-fA-F]{32}\b/, severity: 'high' },
   // SendGrid
   { id: 'sendgrid-key', description: 'SendGrid API Key', pattern: /SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}/, severity: 'critical' },
   // NPM
@@ -41,6 +56,7 @@ export const SECRET_RULES: readonly SecretRule[] = [
   // Password assignments
   { id: 'password-assignment', description: 'Hardcoded Password Assignment', pattern: /(?:password|passwd|pwd)\s*[:=]\s*["'][^\s"']{8,}["']/i, severity: 'high' },
   // Database connection strings
+  { id: 'database-url', description: 'Database Connection URL with Credentials', pattern: /(?:postgres|mysql|mongodb(?:\+srv)?):\/\/[^:]+:[^@]+@[^\s"']+/, severity: 'critical' },
   { id: 'connection-string', description: 'Database Connection String with Credentials', pattern: /(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|amqp|redis):\/\/[^\s:]+:[^\s@]+@[^\s]+/, severity: 'critical' },
   // Generic patterns last (broader, higher false-positive risk)
   { id: 'generic-api-key', description: 'Generic API Key Assignment', pattern: /(?:api_key|apikey|api-key|APIKEY|API_KEY)\s*[:=]\s*["'][A-Za-z0-9_\-/.+]{16,}["']/, severity: 'medium' },
@@ -55,14 +71,29 @@ interface AddedLine {
 
 const FALSE_POSITIVE_MARKERS = [
   'example', 'test', 'fake', 'dummy', 'placeholder',
-  'xxx', 'your-', 'your_', '<token>', '<api', '<secret',
-  '<password', 'REPLACE_ME', 'INSERT_', 'change_me',
+  'changeme', 'xxx', 'your-', 'your_', '<your',
+  '<token>', '<api', '<secret', '<password',
+  'REPLACE_ME', 'REPLACE_', 'INSERT_', 'change_me',
   'todo', 'fixme', 'sample',
+];
+
+const FALSE_POSITIVE_VALUES = [
+  'required', 'password', 'changeme', 'string',
+  'password1', 'undefined', 'null', 'process.env',
 ];
 
 export function isLikelyFalsePositive(line: string): boolean {
   const lower = line.toLowerCase();
-  return FALSE_POSITIVE_MARKERS.some((m) => lower.includes(m));
+  if (FALSE_POSITIVE_MARKERS.some((m) => lower.includes(m))) return true;
+
+  // Check if the matched value between quotes is a known false positive
+  const valueMatch = line.match(/[:=]\s*["']([^"']+)["']/);
+  if (valueMatch) {
+    const value = valueMatch[1]!.toLowerCase();
+    if (FALSE_POSITIVE_VALUES.includes(value)) return true;
+  }
+
+  return false;
 }
 
 export function parseDiffAddedLines(diff: string): AddedLine[] {

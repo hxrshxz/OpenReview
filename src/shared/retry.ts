@@ -33,16 +33,14 @@ export async function withRetry<T>(fn: () => Promise<T>, options: RetryOptions):
         break;
       }
 
-      const isRetryable =
-        error instanceof HttpStatusError && retryableCodes.includes(error.status);
-
-      if (!isRetryable && error instanceof HttpStatusError) {
-        throw error;
+      // Non-HTTP errors (network failures, timeouts, DNS) are always retried
+      // HTTP errors are only retried if status is in retryableStatusCodes
+      if (error instanceof HttpStatusError) {
+        if (!retryableCodes.includes(error.status)) {
+          throw error; // Non-retryable HTTP error (401, 403, 400) — fail immediately
+        }
       }
-
-      if (!isRetryable && !(error instanceof HttpStatusError)) {
-        // Network errors, timeouts, etc. are retryable
-      }
+      // All other errors (network, timeout) fall through to retry
 
       let delayMs: number;
 
@@ -71,14 +69,15 @@ export function parseRetryAfterMs(headers: Record<string, string>): number | nul
   const seconds = Number(value);
 
   if (!Number.isNaN(seconds) && seconds >= 0) {
-    return Math.ceil(seconds * 1000);
+    const ms = Math.ceil(seconds * 1000);
+    return ms > 0 ? ms : null; // Treat zero/negative as "use default backoff"
   }
 
   const dateMs = Date.parse(value);
 
   if (!Number.isNaN(dateMs)) {
     const delayMs = dateMs - Date.now();
-    return delayMs > 0 ? delayMs : 0;
+    return delayMs > 0 ? delayMs : null; // Past dates mean "use default backoff"
   }
 
   return null;

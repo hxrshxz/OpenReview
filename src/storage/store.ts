@@ -206,6 +206,7 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
   const db = new Database(options.databasePath);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
+  db.pragma('busy_timeout = 5000');
 
   initializeDatabase(db);
 
@@ -228,7 +229,7 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
     SET status = 'failed', error_code = @errorCode, error_message = @errorMessage
     WHERE delivery_id = @deliveryId
   `);
-  const selectAllDeliveries = db.prepare(`SELECT * FROM webhook_deliveries ORDER BY received_at ASC`);
+  const selectAllDeliveries = db.prepare(`SELECT * FROM webhook_deliveries ORDER BY received_at DESC LIMIT 200`);
 
   const insertRun = db.prepare(`
     INSERT INTO review_runs (
@@ -272,7 +273,7 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
         last_error_message = @errorMessage
     WHERE id = @reviewRunId
   `);
-  const selectAllRuns = db.prepare(`SELECT * FROM review_runs ORDER BY created_at ASC`);
+  const selectAllRuns = db.prepare(`SELECT * FROM review_runs ORDER BY updated_at DESC LIMIT 200`);
 
   const upsertPublication = db.prepare(`
     INSERT INTO review_publications (
@@ -317,7 +318,7 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
     ORDER BY rr.created_at DESC
     LIMIT 1
   `);
-  const selectAllPublications = db.prepare(`SELECT * FROM review_publications ORDER BY created_at ASC`);
+  const selectAllPublications = db.prepare(`SELECT * FROM review_publications ORDER BY created_at DESC LIMIT 200`);
   const insertFeedback = db.prepare(`
     INSERT INTO review_feedback (
       repository,
@@ -639,7 +640,7 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
 
     recordReviewFeedback(input) {
       const createdAt = now().toISOString();
-      insertFeedback.run({
+      const result = insertFeedback.run({
         repository: input.repository,
         pullRequestNumber: input.pullRequestNumber,
         category: input.category,
@@ -655,7 +656,8 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
         limit: MAX_REVIEW_FEEDBACK_PER_PULL_REQUEST,
       });
 
-      return mapReviewFeedback(selectRecentFeedback.get(1));
+      const insertedRow = db.prepare('SELECT * FROM review_feedback WHERE feedback_id = ?').get(result.lastInsertRowid);
+      return mapReviewFeedback(insertedRow);
     },
 
     recordFeedbackDelivery(input) {

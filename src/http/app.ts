@@ -4,6 +4,7 @@ import Fastify, { type FastifyInstance, type preHandlerHookHandler } from 'fasti
 import type { Env } from '../config/env.js';
 import { GitHubWebhookError, type GitHubWebhookHandler } from '../github/webhook-handler.js';
 import { ReviewRunnerError } from '../jobs/review-runner.js';
+import { createLogger } from '../observability/logger.js';
 import { requireAdminToken } from './auth.js';
 
 export interface BuildAppOptions {
@@ -15,14 +16,25 @@ export interface BuildAppOptions {
 }
 
 export async function buildApp({ env, githubWebhookHandler, readinessCheck, registerRoutes, runtimeConfigSnapshot }: BuildAppOptions): Promise<FastifyInstance> {
+  const log = createLogger();
+
   const app = Fastify({
     logger: false,
+    bodyLimit: 1_048_576, // 1 MiB — sufficient for webhooks
     disableRequestLogging: env.NODE_ENV === 'test',
   });
 
-  app.setErrorHandler((error: { statusCode?: number; message?: string }, _request, reply) => {
+  app.setErrorHandler((error: { statusCode?: number; message?: string; stack?: string }, _request, reply) => {
     const statusCode = error.statusCode ?? 500;
     const isValidation = statusCode >= 400 && statusCode < 500;
+
+    if (!isValidation) {
+      log.error('http.unhandled_error', {
+        message: error.message ?? 'Unknown error',
+        stack: error.stack ?? '',
+        statusCode,
+      });
+    }
 
     void reply.code(isValidation ? statusCode : 500).send({
       error: isValidation ? 'Bad Request' : 'Internal Server Error',
@@ -35,6 +47,14 @@ export async function buildApp({ env, githubWebhookHandler, readinessCheck, regi
     global: true,
     encoding: 'utf8',
     runFirst: true,
+  });
+
+  app.addHook('onSend', async (_request, reply, payload) => {
+    void reply.header('X-Content-Type-Options', 'nosniff');
+    void reply.header('X-Frame-Options', 'DENY');
+    void reply.header('X-XSS-Protection', '0');
+    void reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+    return payload;
   });
 
   app.get('/healthz', async () => ({

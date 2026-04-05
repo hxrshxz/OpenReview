@@ -38,6 +38,7 @@ export interface ServerRuntime {
   readonly reviewEngine: ReviewEngine;
   readonly reviewRunner: ReviewRunner;
   readonly publisher: GitHubPublisher;
+  hasActiveWork(): boolean;
   close(): Promise<void>;
 }
 
@@ -64,6 +65,16 @@ export async function buildServerRuntime(options: BuildServerRuntimeOptions = {}
     store,
     clientFactory: publisherClientFactory,
   });
+  let activePublicationCount = 0;
+
+  const withPublicationTracking = async <T>(publish: () => Promise<T>): Promise<T> => {
+    activePublicationCount += 1;
+    try {
+      return await publish();
+    } finally {
+      activePublicationCount -= 1;
+    }
+  };
 
   const innerRunner = createReviewRunner({
     store,
@@ -74,19 +85,19 @@ export async function buildServerRuntime(options: BuildServerRuntimeOptions = {}
         deliveryId: run.deliveryId,
         repo: run.repository,
         prNumber: run.pullRequestNumber,
-        headSha: run.headSha,
-        phase: run.phase,
-        status: run.status,
-      });
-      await publisher.publishReviewStarted(run.id);
-    },
+          headSha: run.headSha,
+          phase: run.phase,
+          status: run.status,
+        });
+        await withPublicationTracking(() => publisher.publishReviewStarted(run.id));
+      },
   });
 
   const reviewRunner: ReviewRunner = {
     async schedulePullRequestReview(input) {
       try {
         const result = await innerRunner.schedulePullRequestReview(input);
-        await publisher.publishReviewRun(result.reviewRunId);
+        await withPublicationTracking(() => publisher.publishReviewRun(result.reviewRunId));
         const storedRun = store.findReviewRun(result.reviewRunId);
         logger.info('review_run.completed', {
           deliveryId: input.deliveryId,
@@ -145,6 +156,9 @@ export async function buildServerRuntime(options: BuildServerRuntimeOptions = {}
     reviewEngine,
     reviewRunner,
     publisher,
+    hasActiveWork() {
+      return activePublicationCount > 0;
+    },
     async close() {
       await app.close();
       if (!options.store) {
@@ -163,20 +177,72 @@ export async function startServer(options: BuildServerRuntimeOptions = {}): Prom
   return runtime;
 }
 
-async function main(): Promise<void> {
-  const runtime = await startServer();
+export interface StartServerRuntimeOptions extends BuildServerRuntimeOptions {
+  readonly installProcessHandlers?: typeof installProcessErrorHandlers;
+  readonly installShutdown?: typeof installGracefulShutdown;
+}
 
-  installProcessErrorHandlers(runtime.logger);
-  installGracefulShutdown({
+export async function startServerRuntime(options: StartServerRuntimeOptions = {}): Promise<ServerRuntime> {
+  const runtime = await startServer(options);
+
+  const cleanupProcessHandlers = (options.installProcessHandlers ?? installProcessErrorHandlers)(runtime.logger);
+  const cleanupShutdown = (options.installShutdown ?? installGracefulShutdown)({
     app: runtime.app,
     logger: runtime.logger,
     closeDatabase: () => runtime.store.close(),
+    drain: () => waitForReviewRunsToDrain(runtime.store, {
+      hasActiveWork: () => runtime.hasActiveWork(),
+    }),
   });
+
+  // Store cleanup functions for potential use.
+  void cleanupProcessHandlers;
+  void cleanupShutdown;
 
   runtime.logger.info('server.started', {
     port: runtime.env.PORT,
     environment: runtime.env.NODE_ENV,
   });
+
+  return runtime;
+}
+
+interface DrainWaitOptions {
+  readonly timeoutMs?: number;
+  readonly pollIntervalMs?: number;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly hasActiveWork?: () => boolean;
+}
+
+export async function waitForReviewRunsToDrain(
+  store: Pick<ReviewStateStore, 'listReviewRuns'>,
+  options: DrainWaitOptions = {},
+): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? 15_000;
+  const pollIntervalMs = options.pollIntervalMs ?? 1_000;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const hasActiveWork = options.hasActiveWork ?? (() => false);
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() <= deadline) {
+    const runs = store.listReviewRuns();
+    const activeRuns = runs.filter(run => run.status === 'in_progress' || run.status === 'queued');
+    if (activeRuns.length === 0 && !hasActiveWork()) {
+      return;
+    }
+
+    if (Date.now() >= deadline) {
+      throw new Error('Timed out waiting for review runs to drain');
+    }
+
+    await sleep(pollIntervalMs);
+  }
+
+  throw new Error('Timed out waiting for review runs to drain');
+}
+
+async function main(): Promise<void> {
+  await startServerRuntime();
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

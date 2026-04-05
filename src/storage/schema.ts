@@ -107,6 +107,10 @@ export function initializeDatabase(db: Database.Database): void {
 }
 
 export function ensureColumn(db: Database.Database, table: string, column: string, type: string): void {
+  const validIdentifier = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+  if (!validIdentifier.test(table) || !validIdentifier.test(column) || !validIdentifier.test(type)) {
+    throw new Error(`Invalid SQL identifier in ensureColumn: ${table}.${column} ${type}`);
+  }
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<Record<string, unknown>>;
   const hasColumn = columns.some((entry) => entry.name === column);
   if (!hasColumn) {
@@ -121,56 +125,58 @@ export function ensureWebhookDeliveriesHeadShaNullable(db: Database.Database): v
     return;
   }
 
-  db.pragma('foreign_keys = OFF');
+  try {
+    db.pragma('foreign_keys = OFF');
 
-  db.exec(`
-    CREATE TABLE webhook_deliveries_new (
-      delivery_id TEXT PRIMARY KEY,
-      event_name TEXT NOT NULL,
-      action TEXT NOT NULL,
-      repository TEXT NOT NULL,
-      pull_request_number INTEGER NOT NULL,
-      head_sha TEXT,
-      installation_id INTEGER NOT NULL,
-      status TEXT NOT NULL,
-      review_run_id TEXT,
-      error_code TEXT,
-      error_message TEXT,
-      received_at TEXT NOT NULL
-    );
+    db.exec(`
+      CREATE TABLE webhook_deliveries_new (
+        delivery_id TEXT PRIMARY KEY,
+        event_name TEXT NOT NULL,
+        action TEXT NOT NULL,
+        repository TEXT NOT NULL,
+        pull_request_number INTEGER NOT NULL,
+        head_sha TEXT,
+        installation_id INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        review_run_id TEXT,
+        error_code TEXT,
+        error_message TEXT,
+        received_at TEXT NOT NULL
+      );
 
-    INSERT INTO webhook_deliveries_new (
-      delivery_id,
-      event_name,
-      action,
-      repository,
-      pull_request_number,
-      head_sha,
-      installation_id,
-      status,
-      review_run_id,
-      error_code,
-      error_message,
-      received_at
-    )
-    SELECT
-      delivery_id,
-      event_name,
-      action,
-      repository,
-      pull_request_number,
-      head_sha,
-      installation_id,
-      status,
-      review_run_id,
-      error_code,
-      error_message,
-      received_at
-    FROM webhook_deliveries;
+      INSERT INTO webhook_deliveries_new (
+        delivery_id,
+        event_name,
+        action,
+        repository,
+        pull_request_number,
+        head_sha,
+        installation_id,
+        status,
+        review_run_id,
+        error_code,
+        error_message,
+        received_at
+      )
+      SELECT
+        delivery_id,
+        event_name,
+        action,
+        repository,
+        pull_request_number,
+        head_sha,
+        installation_id,
+        status,
+        review_run_id,
+        error_code,
+        error_message,
+        received_at
+      FROM webhook_deliveries;
 
-    DROP TABLE webhook_deliveries;
-    ALTER TABLE webhook_deliveries_new RENAME TO webhook_deliveries;
-  `);
-
-  db.pragma('foreign_keys = ON');
+      DROP TABLE webhook_deliveries;
+      ALTER TABLE webhook_deliveries_new RENAME TO webhook_deliveries;
+    `);
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
 }
