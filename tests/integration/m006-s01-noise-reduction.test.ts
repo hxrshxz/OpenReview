@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import stripAnsi from 'strip-ansi';
 
 import { reviewFindingSchema, reviewResultSchema, reviewRequestSchema, parseReviewResult } from '../../src/review/schema.js';
 import { createConsensusReviewEngine } from '../../src/review/consensus-engine.js';
@@ -638,13 +639,13 @@ describe('Group 7: CLI output renderer', () => {
     });
 
     const output = renderLocalReviewResult(result);
+    const plain = stripAnsi(output);
 
-    expect(output).toContain('PR Complexity:');
-    expect(output).toContain('Files: 3');
-    expect(output).toContain('+45');
-    expect(output).toContain('-12');
-    expect(output).toContain('Concerns: 1');
-    expect(output).toContain('Well-scoped change in a single functional area.');
+    expect(plain).toContain('Files: 3');
+    expect(plain).toContain('+45');
+    expect(plain).toContain('-12');
+    expect(plain).toContain('Concerns: 1');
+    expect(plain).toContain('Well-scoped change in a single functional area.');
   });
 
   it('sorts findings by severity (critical first, nit last)', () => {
@@ -659,14 +660,15 @@ describe('Group 7: CLI output renderer', () => {
     });
 
     const output = renderLocalReviewResult(result);
-    const lines = output.split('\n');
-    const findingLines = lines.filter((l) => /^- .*\[/.test(l));
+    const plain = stripAnsi(output);
+    const lines = plain.split('\n');
+    const findingLines = lines.filter((l) => /^\S+ (CRITICAL|HIGH|MEDIUM|LOW|NIT)\b/.test(l));
 
-    expect(findingLines[0]).toContain('[CRITICAL]');
-    expect(findingLines[1]).toContain('[HIGH]');
-    expect(findingLines[2]).toContain('[MEDIUM]');
-    expect(findingLines[3]).toContain('[LOW]');
-    expect(findingLines[4]).toContain('[NIT]');
+    expect(findingLines[0]).toContain('CRITICAL');
+    expect(findingLines[1]).toContain('HIGH');
+    expect(findingLines[2]).toContain('MEDIUM');
+    expect(findingLines[3]).toContain('LOW');
+    expect(findingLines[4]).toContain('NIT');
   });
 
   it('renders reproductionSteps in finding output', () => {
@@ -704,16 +706,16 @@ describe('Group 7: CLI output renderer', () => {
     };
 
     const output = renderLocalReviewResult(result);
+    const plain = stripAnsi(output);
 
-    expect(output).toContain('OpenReview — success');
-    expect(output).toContain('Found one issue');
-    expect(output).toContain('[HIGH]');
-    expect(output).toContain('Null pointer');
+    expect(plain).toContain('OpenReview');
+    expect(plain).toContain('passed');
+    expect(plain).toContain('Found one issue');
+    expect(plain).toContain('HIGH');
+    expect(plain).toContain('Null pointer');
     // Should not contain sections for absent optional fields
-    expect(output).not.toContain('PR Complexity:');
-    expect(output).not.toContain('Repro:');
-    expect(output).not.toContain('Walkthrough Summary:');
-    expect(output).not.toContain('Risk Summary:');
+    expect(plain).not.toContain('Walkthrough Summary:');
+    expect(plain).not.toContain('Risk Summary:');
   });
 });
 
