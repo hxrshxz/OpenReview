@@ -36,22 +36,31 @@ const allRepo = await createGitFixtureRepo('branch');
 try {
   const staged = await runCli(['review', '--staged', '--cwd', stagedRepo], { reviewEngine });
   const worktree = await runCli(['review', '--worktree', '--cwd', worktreeRepo], { reviewEngine });
-  const committed = await runCli(['review', '--committed', '--base', 'main', '--format', 'json', '--cwd', committedRepo], {
-    reviewEngine,
-  });
+  const committed = await runCli(
+    ['review', '--committed', '--base', 'main', '--format', 'json', '--cwd', committedRepo],
+    {
+      reviewEngine,
+    },
+  );
 
-  await writeFile(join(allRepo, 'src/github/webhook-handler.ts'), [
-    'export function verifySignature(signature: string, rawBody: string) {',
-    '  const normalized = rawBody.trim();',
-    '  const accepted = signature === normalized;',
-    '  return accepted;',
-    '}',
-    '',
-  ].join('\n'));
+  await writeFile(
+    join(allRepo, 'src/github/webhook-handler.ts'),
+    [
+      'export function verifySignature(signature: string, rawBody: string) {',
+      '  const normalized = rawBody.trim();',
+      '  const accepted = signature === normalized;',
+      '  return accepted;',
+      '}',
+      '',
+    ].join('\n'),
+  );
 
-  const all = await runCli(['review', '--all', '--base', 'main', '--format', 'agent', '--cwd', allRepo], {
-    reviewEngine,
-  });
+  const all = await runCli(
+    ['review', '--all', '--base', 'main', '--format', 'agent', '--cwd', allRepo],
+    {
+      reviewEngine,
+    },
+  );
   const help = await runCli(['review', '--help']);
 
   assert.equal(staged.exitCode, 0, 'staged review should succeed');
@@ -72,16 +81,36 @@ try {
     result: { outcome: string };
   };
 
-  assert.equal(committedPayload.target.mode, 'committed', 'committed review should report committed target mode');
+  assert.equal(
+    committedPayload.target.mode,
+    'committed',
+    'committed review should report committed target mode',
+  );
   assert.equal(committedPayload.target.baseRef, 'main', 'committed review should report base ref');
-  assert.equal(committedPayload.result.outcome, 'success', 'committed review should report success in json mode');
+  assert.equal(
+    committedPayload.result.outcome,
+    'success',
+    'committed review should report success in json mode',
+  );
 
   assert.match(all.stdout, /OpenReview Agent Report/, 'all review should use agent output');
   assert.match(all.stdout, /Target: all \(base=main\)/, 'all review should report all mode target');
   assert.match(all.stdout, /Outcome: success/, 'all review should report success');
-  assert.match(help.stdout, /openreview review --committed --base main/, 'review help should show committed example');
-  assert.match(help.stdout, /openreview review --all --base origin\/main/, 'review help should show all example');
-  assert.doesNotMatch(help.stdout, /--branch <ref>/, 'review help should not expose legacy branch mode');
+  assert.match(
+    help.stdout,
+    /openrev review --committed --base main/,
+    'review help should show committed example',
+  );
+  assert.match(
+    help.stdout,
+    /openrev review --all --base origin\/main/,
+    'review help should show all example',
+  );
+  assert.doesNotMatch(
+    help.stdout,
+    /--branch <ref>/,
+    'review help should not expose legacy branch mode',
+  );
 
   process.stdout.write(
     'S03 verification passed: the public review command covers staged, worktree, committed/json, and all/agent parity surfaces.\n',
@@ -100,24 +129,30 @@ async function createGitFixtureRepo(mode: 'staged' | 'worktree' | 'branch'): Pro
   await mkdir(join(cwd, 'src/github'), { recursive: true });
   await mkdir(join(cwd, 'docs'), { recursive: true });
 
-  await writeFile(join(cwd, '.openreview.yml'), [
-    'instructions: Focus on auth and webhook edge cases.',
-    'paths:',
-    '  include:',
-    '    - src/github/**',
-    '  exclude:',
-    '    - docs/**',
-    'limits:',
-    '  maxFiles: 50',
-    '  maxDiffLines: 1200',
-    '',
-  ].join('\n'));
-  await writeFile(join(cwd, 'src/github/webhook-handler.ts'), [
-    'export function verifySignature(signature: string, rawBody: string) {',
-    '  return signature === rawBody;',
-    '}',
-    '',
-  ].join('\n'));
+  await writeFile(
+    join(cwd, '.openreview.yml'),
+    [
+      'instructions: Focus on auth and webhook edge cases.',
+      'paths:',
+      '  include:',
+      '    - src/github/**',
+      '  exclude:',
+      '    - docs/**',
+      'limits:',
+      '  maxFiles: 50',
+      '  maxDiffLines: 1200',
+      '',
+    ].join('\n'),
+  );
+  await writeFile(
+    join(cwd, 'src/github/webhook-handler.ts'),
+    [
+      'export function verifySignature(signature: string, rawBody: string) {',
+      '  return signature === rawBody;',
+      '}',
+      '',
+    ].join('\n'),
+  );
   await writeFile(join(cwd, 'docs/readme.md'), '# docs\n');
 
   await git(cwd, ['init', '-b', 'main']);
@@ -127,31 +162,40 @@ async function createGitFixtureRepo(mode: 'staged' | 'worktree' | 'branch'): Pro
   await git(cwd, ['commit', '-m', 'initial']);
 
   if (mode === 'staged') {
-    await writeFile(join(cwd, 'src/github/webhook-handler.ts'), [
-      'export function verifySignature(signature: string, rawBody: string) {',
-      '  const accepted = signature === rawBody;',
-      '  return accepted;',
-      '}',
-      '',
-    ].join('\n'));
+    await writeFile(
+      join(cwd, 'src/github/webhook-handler.ts'),
+      [
+        'export function verifySignature(signature: string, rawBody: string) {',
+        '  const accepted = signature === rawBody;',
+        '  return accepted;',
+        '}',
+        '',
+      ].join('\n'),
+    );
     await git(cwd, ['add', 'src/github/webhook-handler.ts']);
   } else if (mode === 'worktree') {
-    await writeFile(join(cwd, 'src/github/webhook-handler.ts'), [
-      'export function verifySignature(signature: string, rawBody: string) {',
-      '  const accepted = signature === rawBody;',
-      '  return accepted;',
-      '}',
-      '',
-    ].join('\n'));
+    await writeFile(
+      join(cwd, 'src/github/webhook-handler.ts'),
+      [
+        'export function verifySignature(signature: string, rawBody: string) {',
+        '  const accepted = signature === rawBody;',
+        '  return accepted;',
+        '}',
+        '',
+      ].join('\n'),
+    );
   } else {
     await git(cwd, ['checkout', '-b', 'feature/local-review']);
-    await writeFile(join(cwd, 'src/github/webhook-handler.ts'), [
-      'export function verifySignature(signature: string, rawBody: string) {',
-      '  const accepted = signature === rawBody;',
-      '  return accepted;',
-      '}',
-      '',
-    ].join('\n'));
+    await writeFile(
+      join(cwd, 'src/github/webhook-handler.ts'),
+      [
+        'export function verifySignature(signature: string, rawBody: string) {',
+        '  const accepted = signature === rawBody;',
+        '  return accepted;',
+        '}',
+        '',
+      ].join('\n'),
+    );
     await git(cwd, ['add', 'src/github/webhook-handler.ts']);
     await git(cwd, ['commit', '-m', 'feature change']);
   }
