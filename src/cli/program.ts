@@ -10,6 +10,12 @@ import { runInspectMemoryCommand } from './commands/inspect/memory.js';
 import { runInspectRunsCommand } from './commands/inspect/runs.js';
 import { runReviewCommand, type CliCommandResult } from './commands/review.js';
 import { runServeCommand } from './commands/serve.js';
+import {
+  generateBashCompletion,
+  generateZshCompletion,
+  generateFishCompletion,
+} from './completion.js';
+import { VERSION } from './version.js';
 
 interface RunCliOptions {
   readonly reviewEngine?: ReviewEngine;
@@ -22,11 +28,11 @@ export function buildCliProgram(options: RunCliOptions = {}): {
   readonly cli: ReturnType<typeof cac>;
   getCommandResult(): Promise<CliCommandResult> | undefined;
 } {
-  const cli = cac('openreview');
+  const cli = cac('openrev');
   let commandResult: Promise<CliCommandResult> | undefined;
 
   cli.help();
-  cli.version('0.1.0');
+  cli.version(VERSION);
 
   cli
     .command('review', 'Run a local review against repository changes')
@@ -37,15 +43,22 @@ export function buildCliProgram(options: RunCliOptions = {}): {
     .option('--base <ref>', 'Base ref to use for committed or all review modes')
     .option('--format <format>', 'Render review output as text, json, or agent')
     .option('--cwd <path>', 'Run the review from a specific repository path')
+    .option('--severity <level>', 'Minimum severity to display (critical, high, medium, low, nit)')
+    .option(
+      '--fail-on <level>',
+      'Exit with code 1 when findings at this severity or above (default: high)',
+    )
+    .option('-q, --quiet', 'Suppress banner, spinner, and informational messages')
+    .option('--verbose', 'Show additional diagnostic information before the review')
     .action((commandOptions) => {
-      commandResult = runReviewCommand(commandOptions, options);
+      const quiet = commandOptions.quiet === true;
+      const verbose = commandOptions.verbose === true;
+      commandResult = runReviewCommand(commandOptions, options, { quiet, verbose });
     });
 
-  cli
-    .command('serve', 'Start the OpenReview server')
-    .action(() => {
-      commandResult = runServeCommand(options);
-    });
+  cli.command('serve', 'Start the OpenReview server').action(() => {
+    commandResult = runServeCommand(options);
+  });
 
   cli.command('inspect', 'Inspect runtime state');
 
@@ -61,7 +74,7 @@ function buildInspectProgram(options: RunCliOptions = {}): {
   readonly cli: ReturnType<typeof cac>;
   getCommandResult(): Promise<CliCommandResult> | undefined;
 } {
-  const cli = cac('openreview inspect');
+  const cli = cac('openrev inspect');
   let commandResult: Promise<CliCommandResult> | undefined;
 
   cli.help();
@@ -88,8 +101,10 @@ function buildInspectProgram(options: RunCliOptions = {}): {
   };
 }
 
-function buildInspectSubcommandHelpProgram(commandName: 'config' | 'memory' | 'runs'): ReturnType<typeof cac> {
-  const cli = cac(`openreview inspect ${commandName}`);
+function buildInspectSubcommandHelpProgram(
+  commandName: 'config' | 'memory' | 'runs',
+): ReturnType<typeof cac> {
+  const cli = cac(`openrev inspect ${commandName}`);
 
   cli.help();
   cli.usage('[options]');
@@ -105,7 +120,7 @@ function buildInspectSubcommandHelpProgram(commandName: 'config' | 'memory' | 'r
 }
 
 function buildReviewSubcommandHelpProgram(): ReturnType<typeof cac> {
-  const cli = cac('openreview review');
+  const cli = cac('openrev review');
 
   cli
     .help()
@@ -116,10 +131,19 @@ function buildReviewSubcommandHelpProgram(): ReturnType<typeof cac> {
     .option('--base <ref>', 'Base ref to use for committed or all review modes')
     .option('--format <format>', 'Render review output as text, json, or agent')
     .option('--cwd <path>', 'Run the review from a specific repository path')
-    .example('openreview review --staged')
-    .example('openreview review --committed --base main')
-    .example('openreview review --all --base origin/main --format json')
-    .example('openreview review --worktree --format agent');
+    .option('--severity <level>', 'Minimum severity to display (critical, high, medium, low, nit)')
+    .option(
+      '--fail-on <level>',
+      'Exit with code 1 when findings at this severity or above (default: high)',
+    )
+    .option('-q, --quiet', 'Suppress banner, spinner, and informational messages')
+    .option('--verbose', 'Show additional diagnostic information before the review')
+    .example('openrev review --staged')
+    .example('openrev review --committed --base main')
+    .example('openrev review --all --base origin/main --format json')
+    .example('openrev review --worktree --format agent')
+    .example('openrev review --staged --severity high')
+    .example('openrev review --staged --fail-on critical');
 
   return cli;
 }
@@ -128,12 +152,25 @@ function hasHelpFlag(args: string[]): boolean {
   return args.includes('--help') || args.includes('-h');
 }
 
-function isKnownTopLevelCommand(commandName: string | undefined): commandName is 'review' | 'serve' | 'inspect' {
-  return commandName === 'review' || commandName === 'serve' || commandName === 'inspect';
+function isKnownTopLevelCommand(
+  commandName: string | undefined,
+): commandName is 'review' | 'serve' | 'inspect' | 'completion' {
+  return (
+    commandName === 'review' ||
+    commandName === 'serve' ||
+    commandName === 'inspect' ||
+    commandName === 'completion'
+  );
 }
 
-function isKnownInspectCommand(commandName: string | undefined): commandName is 'config' | 'memory' | 'runs' {
+function isKnownInspectCommand(
+  commandName: string | undefined,
+): commandName is 'config' | 'memory' | 'runs' {
   return commandName === 'config' || commandName === 'memory' || commandName === 'runs';
+}
+
+function isKnownShell(shell: string | undefined): shell is 'bash' | 'zsh' | 'fish' {
+  return shell === 'bash' || shell === 'zsh' || shell === 'fish';
 }
 
 function captureHelpOutput(render: () => void): string {
@@ -153,11 +190,15 @@ function captureHelpOutput(render: () => void): string {
   return joinLines(lines);
 }
 
-export async function runCli(args: string[], options: RunCliOptions = {}): Promise<CliCommandResult> {
+export async function runCli(
+  args: string[],
+  options: RunCliOptions = {},
+): Promise<CliCommandResult> {
   const { cli, getCommandResult } = buildCliProgram(options);
-  const reviewHelp = () => captureHelpOutput(() => {
-    buildReviewSubcommandHelpProgram().outputHelp();
-  });
+  const reviewHelp = () =>
+    captureHelpOutput(() => {
+      buildReviewSubcommandHelpProgram().outputHelp();
+    });
 
   try {
     if (args.length === 0) {
@@ -182,6 +223,15 @@ export async function runCli(args: string[], options: RunCliOptions = {}): Promi
     }
 
     if (hasHelpFlag(args)) {
+      if (commandName === 'completion') {
+        return {
+          exitCode: 0,
+          stdout:
+            'Usage: openrev completion <bash|zsh|fish>\n\nPrint a shell completion script to stdout.',
+          stderr: '',
+        };
+      }
+
       if (commandName === 'inspect') {
         const inspectCommandName = args[1];
 
@@ -221,8 +271,35 @@ export async function runCli(args: string[], options: RunCliOptions = {}): Promi
       };
     }
 
+    if (commandName === 'completion') {
+      const shell = args[1];
+
+      if (!shell || !isKnownShell(shell)) {
+        return {
+          exitCode: 1,
+          stdout: '',
+          stderr: shell
+            ? `Unknown shell: ${shell}. Supported shells: bash, zsh, fish`
+            : 'Usage: openrev completion <bash|zsh|fish>',
+        };
+      }
+
+      const generators: Record<'bash' | 'zsh' | 'fish', () => string> = {
+        bash: generateBashCompletion,
+        zsh: generateZshCompletion,
+        fish: generateFishCompletion,
+      };
+
+      return {
+        exitCode: 0,
+        stdout: generators[shell](),
+        stderr: '',
+      };
+    }
+
     if (commandName === 'inspect') {
-      const { cli: inspectCli, getCommandResult: getInspectCommandResult } = buildInspectProgram(options);
+      const { cli: inspectCli, getCommandResult: getInspectCommandResult } =
+        buildInspectProgram(options);
       const inspectCommandName = args[1];
 
       if (!inspectCommandName || inspectCommandName.startsWith('-')) {
@@ -245,7 +322,7 @@ export async function runCli(args: string[], options: RunCliOptions = {}): Promi
         };
       }
 
-      inspectCli.parse(['node', 'openreview inspect', ...args.slice(1)], { run: true });
+      inspectCli.parse(['node', 'openrev inspect', ...args.slice(1)], { run: true });
 
       const inspectCommandResult = getInspectCommandResult();
       if (inspectCommandResult) {
@@ -259,7 +336,7 @@ export async function runCli(args: string[], options: RunCliOptions = {}): Promi
       };
     }
 
-    cli.parse(['node', 'openreview', ...args], { run: true });
+    cli.parse(['node', 'openrev', ...args], { run: true });
 
     const commandResult = getCommandResult();
     if (commandResult) {
@@ -274,7 +351,7 @@ export async function runCli(args: string[], options: RunCliOptions = {}): Promi
   } catch (error) {
     if (isReviewUsageError(error)) {
       return {
-        exitCode: 1,
+        exitCode: 2,
         stdout: commandNameForHelp(args) === 'review' ? reviewHelp() : '',
         stderr: error.message,
       };
