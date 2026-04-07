@@ -17,6 +17,7 @@ export function renderLocalReviewResult(
     memoryContext?: ReviewMemoryContext;
     target?: ReviewRenderTarget;
     format?: ReviewOutputFormat;
+    filteredCount?: number;
   } = {},
 ): string {
   if (options.format === 'json') {
@@ -36,7 +37,7 @@ export function renderLocalReviewResult(
 
 function renderTextReviewResult(
   result: ReviewResult,
-  options: { memoryContext?: ReviewMemoryContext },
+  options: { memoryContext?: ReviewMemoryContext; filteredCount?: number },
 ): string {
   const lines: string[] = [];
 
@@ -92,6 +93,11 @@ function renderTextReviewResult(
       }
       lines.push('');
     }
+  }
+
+  if (options.filteredCount && options.filteredCount > 0) {
+    lines.push(dim(`${SYM.bullet} ${options.filteredCount} low-confidence or noise findings were filtered. Use --severity nit to see all.`));
+    lines.push('');
   }
 
   // ── Memory diagnostics ─────────────────────────
