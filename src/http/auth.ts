@@ -22,12 +22,12 @@ export function requireAdminToken(adminToken: string | undefined): (request: Fas
 }
 
 function safeEqual(a: string, b: string): boolean {
-  const aBuffer = Buffer.from(a);
-  const bBuffer = Buffer.from(b);
-
-  if (aBuffer.length !== bBuffer.length) {
-    return false;
-  }
-
-  return timingSafeEqual(aBuffer, bBuffer);
+  const aBuffer = Buffer.from(a, 'utf8');
+  const bBuffer = Buffer.from(b, 'utf8');
+  const maxLen = Math.max(aBuffer.length, bBuffer.length);
+  const aPadded = Buffer.alloc(maxLen);
+  const bPadded = Buffer.alloc(maxLen);
+  aBuffer.copy(aPadded);
+  bBuffer.copy(bPadded);
+  return timingSafeEqual(aPadded, bPadded) && aBuffer.length === bBuffer.length;
 }

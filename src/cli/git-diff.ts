@@ -72,7 +72,9 @@ function toDiffArgs(target: LocalDiffTarget): string[] {
   return [`${target.baseRef}...HEAD`];
 }
 
-function parseNumstat(output: string): Array<{ path: string; additions: number; deletions: number }> {
+function parseNumstat(
+  output: string,
+): Array<{ path: string; additions: number; deletions: number }> {
   if (output.trim() === '') {
     return [];
   }
@@ -96,7 +98,7 @@ function parseNumstat(output: string): Array<{ path: string; additions: number; 
 
 async function git(cwd: string, args: string[]): Promise<string> {
   try {
-    const result = await execFileAsync('git', args, { cwd });
+    const result = await execFileAsync('git', args, { cwd, maxBuffer: 10 * 1024 * 1024 });
     return result.stdout.trim();
   } catch (error) {
     throw new LocalGitError(error instanceof Error ? error.message : 'git command failed');
