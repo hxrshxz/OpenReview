@@ -7,7 +7,11 @@ export default defineConfig({
     globals: false,
     reporters: ['default'],
     coverage: {
-      enabled: false,
+      enabled: true,
+      provider: 'v8',
+      reporter: ['text', 'text-summary'],
+      include: ['src/**/*.ts'],
+      exclude: ['src/**/*.d.ts', 'dist/**'],
     },
   },
 });
