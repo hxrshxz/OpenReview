@@ -1,11 +1,47 @@
 {
-  "name": "openreview",
+  "name": "openrev",
   "version": "0.1.0",
-  "private": true,
+  "description": "AI-powered code review CLI with multi-provider LLM support, consensus engine, and noise reduction",
   "type": "module",
-  "bin": {
-    "openreview": "dist/src/cli/index.js"
+  "license": "MIT",
+  "author": "hxrshxz",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hxrshxz/OpenReview.git"
   },
+  "homepage": "https://github.com/hxrshxz/OpenReview",
+  "bugs": {
+    "url": "https://github.com/hxrshxz/OpenReview/issues"
+  },
+  "keywords": [
+    "code-review",
+    "ai",
+    "github",
+    "pull-request",
+    "cli",
+    "llm",
+    "openrouter",
+    "anthropic",
+    "openai",
+    "ollama",
+    "security",
+    "static-analysis",
+    "openreview"
+  ],
+  "bin": {
+    "openrev": "dist/src/cli/index.js"
+  },
+  "exports": {
+    ".": {
+      "import": "./dist/src/cli/index.js"
+    }
+  },
+  "files": [
+    "dist/src",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
   "engines": {
     "node": ">=20.0.0"
   },
@@ -17,11 +53,11 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:s01": "vitest run tests/review/review-engine.test.ts tests/github/webhook-handler.test.ts tests/integration/s01-review-loop.test.ts",
-    "openreview": "tsx src/cli/index.ts",
-    "inspect:config": "npm run openreview -- inspect config",
-    "inspect:memory": "npm run openreview -- inspect memory",
-    "inspect:runs": "npm run openreview -- inspect runs",
-    "review:local": "npm run openreview -- review",
+    "openrev": "tsx src/cli/index.ts",
+    "inspect:config": "npm run openrev -- inspect config",
+    "inspect:memory": "npm run openrev -- inspect memory",
+    "inspect:runs": "npm run openrev -- inspect runs",
+    "review:local": "npm run openrev -- review",
     "verify:s01": "tsx scripts/verify-s01.ts",
     "verify:s02": "tsx scripts/verify-s02.ts",
     "verify:s03": "tsx scripts/verify-s03.ts",
@@ -37,7 +73,11 @@
     "verify:m004-s02": "tsx scripts/verify-m004-s02.ts",
     "verify:m004-s03": "tsx scripts/verify-m004-s03.ts",
     "verify:m004-s04": "tsx scripts/verify-m004-s04.ts",
-    "verify:m004": "npm run verify:m004-s01 && npm run verify:m004-s02 && npm run verify:m004-s03 && npm run verify:m004-s04"
+    "verify:m004": "npm run verify:m004-s01 && npm run verify:m004-s02 && npm run verify:m004-s03 && npm run verify:m004-s04",
+    "lint": "biome check src/ tests/",
+    "lint:fix": "biome check --fix src/ tests/",
+    "format": "biome format --write src/ tests/",
+    "prepublishOnly": "npm run build && npm test"
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "^3.1024.0",
@@ -54,8 +94,10 @@
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.4.10",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^22.13.9",
+    "@vitest/coverage-v8": "^3.2.4",
     "strip-ansi": "^7.2.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
