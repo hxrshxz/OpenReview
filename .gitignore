@@ -32,3 +32,18 @@ vendor/
 coverage/
 .cache/
 tmp/
+
+# ── Data & databases ──
+data/
+
+# ── Sensitive files ──
+*.pem
+*.key
+*.cert
+*.p12
+*.pfx
+.secrets
+credentials.json
+
+# ── Build artifacts ──
+*.tgz
