@@ -191,6 +191,10 @@ For every security-related finding, you MUST include owaspCategory and cweId.`
     'Follow any repo-specific instructions, bounded repo memory, and path constraints when deciding what to review.',
     'Calibrate severity carefully. Most style and naming issues should NOT be reported. Use \'nit\' only for genuinely useful observations.',
     'If a diff entry shows a binary file (e.g., images, compiled assets, fonts), skip it — do not generate findings for binary files.',
+    // Quality gate: explicitly permit empty results and require self-assessment
+    'If the diff has no issues worth reporting, return an empty findings array with outcome "neutral". No findings is a valid and desirable outcome — do NOT invent issues to fill the response.',
+    'Before reporting a finding, ask yourself: "Would a senior engineer reviewing this PR agree this needs to be addressed before merge?" If the answer is no, do not report it.',
+    'Calibrate confidence carefully: use "high" only for findings directly supported by the changed code, "medium" when making reasonable inferences from context, and "low" when speculating. Every finding MUST include the confidence field.',
     ...(securityModeGuidance ? [securityModeGuidance] : []),
     REVIEW_OUTPUT_CONTRACT,
   ];
