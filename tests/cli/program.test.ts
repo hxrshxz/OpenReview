@@ -1,4 +1,7 @@
 import { execFile } from 'node:child_process';
+import { mkdtemp, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -19,13 +22,13 @@ describe('command CLI program', () => {
     };
 
     expect(packageJson.bin).toEqual({
-      openreview: 'dist/src/cli/index.js',
+      openrev: 'dist/src/cli/index.js',
     });
-    expect(packageJson.scripts?.openreview).toBe('tsx src/cli/index.ts');
-    expect(packageJson.scripts?.['review:local']).toBe('npm run openreview -- review');
-    expect(packageJson.scripts?.['inspect:config']).toBe('npm run openreview -- inspect config');
-    expect(packageJson.scripts?.['inspect:memory']).toBe('npm run openreview -- inspect memory');
-    expect(packageJson.scripts?.['inspect:runs']).toBe('npm run openreview -- inspect runs');
+    expect(packageJson.scripts?.openrev).toBe('tsx src/cli/index.ts');
+    expect(packageJson.scripts?.['review:local']).toBe('npm run openrev -- review');
+    expect(packageJson.scripts?.['inspect:config']).toBe('npm run openrev -- inspect config');
+    expect(packageJson.scripts?.['inspect:memory']).toBe('npm run openrev -- inspect memory');
+    expect(packageJson.scripts?.['inspect:runs']).toBe('npm run openrev -- inspect runs');
   });
 
   it('keeps legacy inspect scripts as thin CLI adapters', async () => {
@@ -43,8 +46,16 @@ describe('command CLI program', () => {
     );
 
     expect(inspectConfigScript).toContain("runCli(['inspect', 'config'])");
-    expect(inspectMemoryScript).toContain("runCli(['inspect', 'memory', ...process.argv.slice(2)])");
+    expect(inspectMemoryScript).toContain(
+      "runCli(['inspect', 'memory', ...process.argv.slice(2)])",
+    );
     expect(inspectRunsScript).toContain("runCli(['inspect', 'runs'])");
+  });
+
+  it('keeps the source CLI entrypoint executable as a node script', async () => {
+    const cliEntry = await readFile(new URL('../../src/cli/index.ts', import.meta.url), 'utf8');
+
+    expect(cliEntry.startsWith('#!/usr/bin/env node\n')).toBe(true);
   });
 
   it('shows top-level help with review, serve, and inspect', async () => {
@@ -70,10 +81,10 @@ describe('command CLI program', () => {
         stderr: '',
       }),
     );
-    expect(result.stdout).toContain('openreview review --staged');
-    expect(result.stdout).toContain('openreview review --committed --base main');
-    expect(result.stdout).toContain('openreview review --all --base origin/main --format json');
-    expect(result.stdout).toContain('openreview review --worktree --format agent');
+    expect(result.stdout).toContain('openrev review --staged');
+    expect(result.stdout).toContain('openrev review --committed --base main');
+    expect(result.stdout).toContain('openrev review --all --base origin/main --format json');
+    expect(result.stdout).toContain('openrev review --worktree --format agent');
     expect(result.stdout).not.toContain('--branch <ref>');
   });
 
@@ -91,16 +102,22 @@ describe('command CLI program', () => {
     expect(result.stdout).toContain('Review committed changes relative to a base ref');
     expect(result.stdout).toContain('Review all tracked changes relative to a base ref');
     expect(result.stdout).toContain('Render review output as text, json, or agent');
-    expect(result.stdout).toContain('openreview review --staged');
-    expect(result.stdout).toContain('openreview review --committed --base main');
-    expect(result.stdout).toContain('openreview review --all --base origin/main --format json');
-    expect(result.stdout).toContain('openreview review --worktree --format agent');
+    expect(result.stdout).toContain('openrev review --staged');
+    expect(result.stdout).toContain('openrev review --committed --base main');
+    expect(result.stdout).toContain('openrev review --all --base origin/main --format json');
+    expect(result.stdout).toContain('openrev review --worktree --format agent');
   });
 
   it('keeps the source CLI entrypoint help aligned with runCli help text', async () => {
     const cliEntry = fileURLToPath(new URL('../../src/cli/index.ts', import.meta.url));
     const sourceHelp = await runCli(['review', '--help']);
-    const builtHelp = await execFileAsync('node', ['--import', 'tsx', cliEntry, 'review', '--help']);
+    const builtHelp = await execFileAsync('node', [
+      '--import',
+      'tsx',
+      cliEntry,
+      'review',
+      '--help',
+    ]);
 
     expect(sourceHelp).toEqual(
       expect.objectContaining({
@@ -109,12 +126,25 @@ describe('command CLI program', () => {
       }),
     );
     expect(builtHelp.stderr).toBe('');
-    expect(builtHelp.stdout).toContain('openreview review --committed --base main');
-    expect(builtHelp.stdout).toContain('openreview review --all --base origin/main --format json');
-    expect(builtHelp.stdout).toContain('openreview review --worktree --format agent');
+    expect(builtHelp.stdout).toContain('openrev review --committed --base main');
+    expect(builtHelp.stdout).toContain('openrev review --all --base origin/main --format json');
+    expect(builtHelp.stdout).toContain('openrev review --worktree --format agent');
     expect(builtHelp.stdout).toContain('Review staged changes from git diff --cached');
     expect(builtHelp.stdout).toContain('Review unstaged tracked changes from git diff');
     expect(builtHelp.stdout.trim()).toBe(sourceHelp.stdout.trim());
+  });
+
+  it('runs when invoked through a symlinked CLI entrypoint path', async () => {
+    const cliEntry = fileURLToPath(new URL('../../src/cli/index.ts', import.meta.url));
+    const tempDir = await mkdtemp(join(tmpdir(), 'openrev-cli-link-'));
+    const linkedEntry = join(tempDir, 'openrev');
+    await symlink(cliEntry, linkedEntry);
+
+    const result = await execFileAsync('node', ['--import', 'tsx', linkedEntry, '--help']);
+
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toContain('review');
+    expect(result.stdout).toContain('inspect');
   });
 
   it('shows inspect subcommand help with config, memory, and runs', async () => {

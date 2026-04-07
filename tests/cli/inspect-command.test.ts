@@ -43,7 +43,7 @@ describe('inspect CLI command', () => {
         stderr: '',
       }),
     );
-    expect(result.stdout).toContain('openreview inspect memory [options]');
+    expect(result.stdout).toContain('openrev inspect memory [options]');
     expect(result.stdout).not.toContain('<command>');
     expect(result.stdout).toContain('--cwd');
     expect(result.stdout).toContain('--base-ref');
@@ -132,9 +132,7 @@ describe('inspect CLI command', () => {
         runSummaries: expect.arrayContaining([
           expect.objectContaining({ id: reviewRunId, outcome: 'success' }),
         ]),
-        publications: expect.arrayContaining([
-          expect.objectContaining({ reviewRunId }),
-        ]),
+        publications: expect.arrayContaining([expect.objectContaining({ reviewRunId })]),
       }),
     );
   });

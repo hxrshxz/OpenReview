@@ -44,7 +44,9 @@ describe('S03 CLI review parity contracts', () => {
     fixtures.push(repo);
     const reviewEngine = createReviewEngine();
 
-    await expect(runOpenReviewCli(['--staged', '--cwd', repo.cwd], { reviewEngine })).resolves.toEqual(
+    await expect(
+      runOpenReviewCli(['--staged', '--cwd', repo.cwd], { reviewEngine }),
+    ).resolves.toEqual(
       expect.objectContaining({
         exitCode: 0,
         stdout: expect.stringContaining('OpenReview'),
@@ -71,7 +73,9 @@ describe('S03 CLI review parity contracts', () => {
     fixtures.push(repo);
     const reviewEngine = createReviewEngine();
 
-    await expect(runCli(['review', '--staged', '--cwd', repo.cwd], { reviewEngine })).resolves.toEqual(
+    await expect(
+      runCli(['review', '--staged', '--cwd', repo.cwd], { reviewEngine }),
+    ).resolves.toEqual(
       expect.objectContaining({
         exitCode: 0,
         stdout: expect.stringContaining('OpenReview'),
@@ -100,9 +104,12 @@ describe('S03 CLI review parity contracts', () => {
     const repo = await createGitFixtureRepo('branch');
     fixtures.push(repo);
 
-    const result = await runCli(['review', '--committed', '--base', 'main', '--format', 'json', '--cwd', repo.cwd], {
-      reviewEngine: createReviewEngine(),
-    });
+    const result = await runCli(
+      ['review', '--committed', '--base', 'main', '--format', 'json', '--cwd', repo.cwd],
+      {
+        reviewEngine: createReviewEngine(),
+      },
+    );
 
     expect(result).toEqual(
       expect.objectContaining({
@@ -110,21 +117,25 @@ describe('S03 CLI review parity contracts', () => {
         stderr: '',
       }),
     );
-    expect(JSON.parse(result.stdout)).toEqual(expect.objectContaining({
-      target: expect.objectContaining({
-        mode: 'committed',
-        baseRef: 'main',
+    expect(JSON.parse(result.stdout)).toEqual(
+      expect.objectContaining({
+        target: expect.objectContaining({
+          mode: 'committed',
+          baseRef: 'main',
+        }),
+        result: expect.objectContaining({
+          outcome: 'success',
+        }),
       }),
-      result: expect.objectContaining({
-        outcome: 'success',
-      }),
-    }));
+    );
   });
 
   it('fails with an actionable error when all mode omits base', async () => {
-    await expect(runCli(['review', '--all'], { reviewEngine: createReviewEngine() })).resolves.toEqual(
+    await expect(
+      runCli(['review', '--all'], { reviewEngine: createReviewEngine() }),
+    ).resolves.toEqual(
       expect.objectContaining({
-        exitCode: 1,
+        exitCode: 2,
         stderr: expect.stringContaining('--base <ref> is required for --all'),
       }),
     );
