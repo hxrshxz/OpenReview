@@ -1,6 +1,11 @@
 import type { GitHubInstallationClient } from './app-client.js';
 import type { PullRequestCommentIntentName } from './command-handler.js';
-import { isRepoPathIncluded, type RepoReviewConfig, RepoConfigValidationError } from '../config/repo-config.js';
+import {
+  isRepoPathIncluded,
+  type RepoReviewConfig,
+  RepoConfigValidationError,
+} from '../config/repo-config.js';
+import { isDefaultExcluded } from '../shared/file-filters.js';
 import { loadGitHubReviewMemory } from '../review/review-memory.js';
 import { selectReviewMemoryContext } from '../review/review-memory-retrieval.js';
 import { parseReviewRequest, ReviewSchemaError } from '../review/schema.js';
@@ -17,7 +22,10 @@ const MAX_DIFF_LINES = 4_000;
 export class GitHubReviewRequestError extends Error {
   readonly code: 'STALE_HEAD_SHA' | 'GITHUB_PR_CONTEXT_FAILED' | 'REPO_CONFIG_INVALID';
 
-  constructor(code: 'STALE_HEAD_SHA' | 'GITHUB_PR_CONTEXT_FAILED' | 'REPO_CONFIG_INVALID', message: string) {
+  constructor(
+    code: 'STALE_HEAD_SHA' | 'GITHUB_PR_CONTEXT_FAILED' | 'REPO_CONFIG_INVALID',
+    message: string,
+  ) {
     super(message);
     this.name = 'GitHubReviewRequestError';
     this.code = code;
@@ -36,7 +44,9 @@ export interface BuildGitHubReviewRequestInput {
   readonly store?: ReviewStateStore;
 }
 
-export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestInput): Promise<ReviewRequest> {
+export async function buildGitHubReviewRequest(
+  input: BuildGitHubReviewRequestInput,
+): Promise<ReviewRequest> {
   try {
     const [pullRequest, files, diff, repoConfig, memoryContext] = await Promise.all([
       input.client.getPullRequest({
@@ -72,7 +82,9 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
 
     const effectivePolicy = mergePathScope(repoConfig, input.pathScope);
     const feedbackContext = buildFeedbackContext(input.feedback);
-    const filteredFiles = files.filter((file) => isRepoPathIncluded(file.path, effectivePolicy));
+    const filteredFiles = files.filter(
+      (file) => !isDefaultExcluded(file.path) && isRepoPathIncluded(file.path, effectivePolicy),
+    );
     const maxFiles = effectivePolicy?.limits?.maxFiles ?? MAX_CHANGED_FILES;
     const maxDiffLines = effectivePolicy?.limits?.maxDiffLines ?? MAX_DIFF_LINES;
     const truncateResult = truncateDiff(diff.slice(0, MAX_DIFF_CHARACTERS), maxDiffLines);
@@ -134,7 +146,10 @@ export async function buildGitHubReviewRequest(input: BuildGitHubReviewRequestIn
       throw new GitHubReviewRequestError('GITHUB_PR_CONTEXT_FAILED', error.message);
     }
 
-    throw new GitHubReviewRequestError('GITHUB_PR_CONTEXT_FAILED', 'Failed to build the GitHub review request');
+    throw new GitHubReviewRequestError(
+      'GITHUB_PR_CONTEXT_FAILED',
+      'Failed to build the GitHub review request',
+    );
   }
 }
 
@@ -160,7 +175,11 @@ function mergePathScope(
     ...(config?.instructions ? { instructions: config.instructions } : {}),
     ...(config?.security ? { security: config.security } : {}),
     paths: {
-      ...(pathScope ? { include: [pathScope] } : config?.paths?.include ? { include: config.paths.include } : {}),
+      ...(pathScope
+        ? { include: [pathScope] }
+        : config?.paths?.include
+          ? { include: config.paths.include }
+          : {}),
       ...(config?.paths?.exclude ? { exclude: config.paths.exclude } : {}),
     },
     ...(config?.triggers ? { triggers: config.triggers } : {}),
@@ -168,22 +187,25 @@ function mergePathScope(
   };
 }
 
-function buildFeedbackContext(feedback: readonly ReviewFeedbackRecord[] | undefined): {
-  summary: string;
-  entries: Array<{
-    category: ReviewFeedbackRecord['category'];
-    reason: string;
-    findingPath?: string;
-    findingLine?: number;
-    findingFingerprint?: string;
-  }>;
-} | undefined {
+function buildFeedbackContext(feedback: readonly ReviewFeedbackRecord[] | undefined):
+  | {
+      summary: string;
+      entries: Array<{
+        category: ReviewFeedbackRecord['category'];
+        reason: string;
+        findingPath?: string;
+        findingLine?: number;
+        findingFingerprint?: string;
+      }>;
+    }
+  | undefined {
   if (!feedback || feedback.length === 0) {
     return undefined;
   }
 
   return {
-    summary: 'Explicit pull request feedback from maintainers. Treat this as bounded historical context, not authoritative repo policy.',
+    summary:
+      'Explicit pull request feedback from maintainers. Treat this as bounded historical context, not authoritative repo policy.',
     entries: feedback.map((entry) => ({
       category: entry.category,
       reason: entry.reason,
