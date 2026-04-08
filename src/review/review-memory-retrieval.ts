@@ -1,4 +1,11 @@
-import type { ReviewMemoryContext, ReviewMemorySource, ReviewRequestFile } from './contracts.js';
+import type {
+  ReviewFinding,
+  ReviewGotchaContext,
+  ReviewGotchaEntry,
+  ReviewMemoryContext,
+  ReviewMemorySource,
+  ReviewRequestFile,
+} from './contracts.js';
 
 const MAX_SELECTED_SOURCES = 3;
 const BM25_WEIGHT = 0.7;
@@ -64,11 +71,15 @@ export function selectReviewMemoryContext(input: {
       ...input.memoryContext,
       selectedSources: degradedSources,
       diagnostics: {
-        ...(input.memoryContext.diagnostics ?? { candidateCount: input.memoryContext.sources.length, sourceCount: input.memoryContext.sources.length }),
+        ...(input.memoryContext.diagnostics ?? {
+          candidateCount: input.memoryContext.sources.length,
+          sourceCount: input.memoryContext.sources.length,
+        }),
         selectionStatus: 'stale',
         selectedSourceCount: degradedSources.length,
         selectedPaths: degradedSources.map((s) => s.path),
-        reason: 'Memory head SHA does not match the active review head SHA. Context may be outdated but is included as a best-effort reference.',
+        reason:
+          'Memory head SHA does not match the active review head SHA. Context may be outdated but is included as a best-effort reference.',
         activeHeadSha: input.activeHeadSha,
       },
     };
@@ -82,9 +93,10 @@ export function selectReviewMemoryContext(input: {
   const corpusDocs = input.memoryContext.sources.map((source) =>
     tokenize([source.path, source.title, source.excerpt].join(' ')),
   );
-  const avgDocLength = corpusDocs.length > 0
-    ? corpusDocs.reduce((sum, doc) => sum + doc.length, 0) / corpusDocs.length
-    : 1;
+  const avgDocLength =
+    corpusDocs.length > 0
+      ? corpusDocs.reduce((sum, doc) => sum + doc.length, 0) / corpusDocs.length
+      : 1;
   const docFrequency = computeDocumentFrequency(corpusDocs);
   const corpusSize = corpusDocs.length;
 
@@ -107,7 +119,10 @@ export function selectReviewMemoryContext(input: {
       ...input.memoryContext,
       selectedSources: [],
       diagnostics: {
-        ...(input.memoryContext.diagnostics ?? { candidateCount: input.memoryContext.sources.length, sourceCount: input.memoryContext.sources.length }),
+        ...(input.memoryContext.diagnostics ?? {
+          candidateCount: input.memoryContext.sources.length,
+          sourceCount: input.memoryContext.sources.length,
+        }),
         selectionStatus: 'miss',
         selectedSourceCount: 0,
         selectedPaths: [],
@@ -121,7 +136,10 @@ export function selectReviewMemoryContext(input: {
     ...input.memoryContext,
     selectedSources: ranked,
     diagnostics: {
-      ...(input.memoryContext.diagnostics ?? { candidateCount: input.memoryContext.sources.length, sourceCount: input.memoryContext.sources.length }),
+      ...(input.memoryContext.diagnostics ?? {
+        candidateCount: input.memoryContext.sources.length,
+        sourceCount: input.memoryContext.sources.length,
+      }),
       selectionStatus: 'hit',
       selectedSourceCount: ranked.length,
       selectedPaths: ranked.map((source) => source.path),
@@ -131,11 +149,11 @@ export function selectReviewMemoryContext(input: {
   };
 }
 
-function collectQueryTokens(files: readonly ReviewRequestFile[] | undefined, diff: string): string[] {
-  const values = [
-    ...(files?.map((file) => file.path) ?? []),
-    diff,
-  ];
+function collectQueryTokens(
+  files: readonly ReviewRequestFile[] | undefined,
+  diff: string,
+): string[] {
+  const values = [...(files?.map((file) => file.path) ?? []), diff];
 
   const tokens: string[] = [];
   for (const value of values) {
@@ -193,7 +211,8 @@ function scoreBM25(
     const idf = Math.log((corpusSize - n + 0.5) / (n + 0.5) + 1);
 
     // BM25 TF component with length normalization
-    const tfNorm = (termFreq * (BM25_K1 + 1)) /
+    const tfNorm =
+      (termFreq * (BM25_K1 + 1)) /
       (termFreq + BM25_K1 * (1 - BM25_B + BM25_B * (docLength / avgDocLength)));
 
     score += idf * tfNorm;
@@ -216,7 +235,10 @@ function extractPathSegments(changedPaths: string[]): Set<string> {
     }
     // Also add combined directory paths (e.g., "src/auth")
     for (let i = 0; i < parts.length - 1; i++) {
-      const dirPath = parts.slice(0, i + 1).join('/').toLowerCase();
+      const dirPath = parts
+        .slice(0, i + 1)
+        .join('/')
+        .toLowerCase();
       if (dirPath.length >= 3) {
         segments.add(dirPath);
       }
@@ -248,4 +270,118 @@ function tokenize(value: string): string[] {
     .replace(/[^a-z0-9]+/g, ' ')
     .split(' ')
     .filter((token) => token.length >= 2 && !STOP_WORDS.has(token));
+}
+
+// ---------------------------------------------------------------------------
+// Two-pass memory retrieval — post-review finding suppression
+// ---------------------------------------------------------------------------
+
+/**
+ * Post-review pass: filter findings that contradict SUPPRESS gotchas.
+ *
+ * This is the "narrow retrieval" part of two-pass memory:
+ * - Pass 1 (before review): Broad retrieval — loads top memory sources (existing behavior)
+ * - Pass 2 (after review): For each finding, check if it contradicts a learned SUPPRESS gotcha
+ *
+ * A finding is suppressed when a SUPPRESS gotcha with effective confidence > 0.7 matches it.
+ * Matching is intentionally simple (substring containment) to stay deterministic and fast.
+ */
+export function filterFindingsAgainstMemory(
+  findings: readonly ReviewFinding[],
+  gotchaContext: ReviewGotchaContext,
+): { findings: ReviewFinding[]; suppressed: string[] } {
+  const suppressGotchas = gotchaContext.entries.filter(
+    (entry): entry is ReviewGotchaEntry & { directive: 'SUPPRESS' } =>
+      entry.directive === 'SUPPRESS',
+  );
+
+  if (suppressGotchas.length === 0) {
+    return { findings: [...findings], suppressed: [] };
+  }
+
+  const kept: ReviewFinding[] = [];
+  const suppressed: string[] = [];
+
+  for (const finding of findings) {
+    const matchingGotcha = suppressGotchas.find((gotcha) => gotchaMatchesFinding(gotcha, finding));
+
+    if (matchingGotcha) {
+      suppressed.push(
+        `Suppressed "${finding.title}" at ${finding.path}:${finding.line} — matches gotcha "${matchingGotcha.title}"`,
+      );
+    } else {
+      kept.push(finding);
+    }
+  }
+
+  return { findings: kept, suppressed };
+}
+
+/**
+ * Checks whether a SUPPRESS gotcha matches a given finding.
+ *
+ * Match criteria (all must pass when applicable):
+ * 1. If the gotcha has a `filePattern`, it must match the finding's path
+ * 2. The gotcha's title or description must be semantically related to the
+ *    finding's title or body (simple substring containment, case-insensitive)
+ */
+function gotchaMatchesFinding(gotcha: ReviewGotchaEntry, finding: ReviewFinding): boolean {
+  // File pattern gate: if set, it must match the finding's path
+  if (gotcha.filePattern && !filePatternMatches(gotcha.filePattern, finding.path)) {
+    return false;
+  }
+
+  // Semantic relatedness via simple substring containment (case-insensitive)
+  const gotchaTitle = gotcha.title.toLowerCase();
+  const gotchaDescription = gotcha.description.toLowerCase();
+  const findingTitle = finding.title.toLowerCase();
+  const findingBody = finding.body.toLowerCase();
+
+  // Check if gotcha title appears in finding title or body
+  if (findingTitle.includes(gotchaTitle) || findingBody.includes(gotchaTitle)) {
+    return true;
+  }
+
+  // Check if finding title appears in gotcha title or description
+  if (gotchaTitle.includes(findingTitle) || gotchaDescription.includes(findingTitle)) {
+    return true;
+  }
+
+  // Check if gotcha description appears in finding title or body
+  if (findingTitle.includes(gotchaDescription) || findingBody.includes(gotchaDescription)) {
+    return true;
+  }
+
+  // Check if finding title appears in gotcha description (already covered above)
+  // Check if finding body contains gotcha description or vice versa
+  if (findingBody.includes(gotchaDescription) || gotchaDescription.includes(findingBody)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Matches a gotcha's file pattern against a finding's path.
+ * Supports simple glob patterns: `*` matches any segment, `**` matches any depth.
+ */
+function filePatternMatches(pattern: string, filePath: string): boolean {
+  // Normalise separators
+  const normalizedPath = filePath.replace(/\\/g, '/');
+  const normalizedPattern = pattern.replace(/\\/g, '/');
+
+  // Convert glob to regex:
+  // - Escape regex special chars (except * and ?)
+  // - ** → match anything (including /)
+  // - *  → match anything except /
+  // - ?  → match single char except /
+  const regexStr = normalizedPattern
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*\*/g, '{{GLOBSTAR}}')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\?/g, '[^/]')
+    .replace(/\{\{GLOBSTAR\}\}/g, '.*');
+
+  const regex = new RegExp(`^${regexStr}$`);
+  return regex.test(normalizedPath);
 }
