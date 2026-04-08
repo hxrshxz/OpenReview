@@ -234,4 +234,33 @@ export interface ReviewEngine {
 
 export const REVIEW_FAILURE_SUMMARY = 'OpenReview could not complete the review.';
 export const REVIEW_DEGRADED_SUMMARY = 'OpenReview completed with degraded provider output.';
-export const REVIEW_INVALID_REQUEST_SUMMARY = 'OpenReview could not review the pull request payload.';
+export const REVIEW_INVALID_REQUEST_SUMMARY =
+  'OpenReview could not review the pull request payload.';
+
+// ---------------------------------------------------------------------------
+// Unified pipeline types
+// ---------------------------------------------------------------------------
+
+/** Raw inputs to the unified review pipeline — source-adapter agnostic. */
+export interface PipelineInput {
+  readonly request: ReviewRequest;
+  readonly feedbackContext?: ReviewFeedbackContext;
+  readonly codebaseContext?: ReviewRequest['codebaseContext'];
+  readonly gotchaContext?: ReviewGotchaContext;
+  readonly rawDiff?: string;
+  readonly changedFileContents?: readonly { readonly path: string; readonly content?: string }[];
+}
+
+export interface PipelineResult {
+  readonly result: ReviewResult;
+  readonly filterBreakdown?: {
+    readonly confidence: number;
+    readonly noise: number;
+    readonly severity: number;
+    readonly total: number;
+  };
+  readonly scannerDiagnostics?: {
+    readonly secretsFound: number;
+    readonly dependencyVulns: number;
+  };
+}
