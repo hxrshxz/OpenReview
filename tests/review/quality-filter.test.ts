@@ -32,18 +32,19 @@ describe('applyQualityFilter', () => {
     expect(result.filtered).toBe(0);
   });
 
-  it('high severity findings always pass regardless of confidence', () => {
+  it('high severity findings pass unless posting score is below threshold', () => {
     const findings = [
-      makeFinding({ severity: 'high', confidence: 'low' }),
-      makeFinding({ severity: 'high', confidence: 'medium' }),
-      makeFinding({ severity: 'high', confidence: 'high' }),
-      makeFinding({ severity: 'high' }), // no confidence
+      makeFinding({ severity: 'high', confidence: 'low' }), // 0.3 * 0.85 = 0.255 < 0.3 → filtered
+      makeFinding({ severity: 'high', confidence: 'medium' }), // 0.6 * 0.85 = 0.51 ≥ 0.3 → pass
+      makeFinding({ severity: 'high', confidence: 'high' }), // 1.0 * 0.85 = 0.85 ≥ 0.3 → pass
+      makeFinding({ severity: 'high' }), // 0.6 * 0.85 = 0.51 ≥ 0.3 → pass (no conf defaults to 0.6 for high)
     ];
 
     const result = applyQualityFilter(findings);
 
-    expect(result.findings).toHaveLength(4);
-    expect(result.filtered).toBe(0);
+    expect(result.findings).toHaveLength(3);
+    expect(result.filtered).toBe(1);
+    expect(result.filterBreakdown.confidence).toBe(1);
   });
 
   it('medium severity findings need medium+ confidence', () => {
@@ -78,18 +79,17 @@ describe('applyQualityFilter', () => {
     expect(result.filterBreakdown.confidence).toBe(3);
   });
 
-  it('nit findings need high confidence', () => {
+  it('nit findings are filtered even with high confidence (score below threshold)', () => {
     const findings = [
-      makeFinding({ severity: 'nit', confidence: 'high' }),
-      makeFinding({ severity: 'nit', confidence: 'medium' }),
-      makeFinding({ severity: 'nit', confidence: 'low' }),
+      makeFinding({ severity: 'nit', confidence: 'high' }), // 1.0 * 0.2 = 0.2 < 0.3 → filtered
+      makeFinding({ severity: 'nit', confidence: 'medium' }), // 0.6 * 0.2 = 0.12 < 0.3 → filtered
+      makeFinding({ severity: 'nit', confidence: 'low' }), // 0.3 * 0.2 = 0.06 < 0.3 → filtered
     ];
 
     const result = applyQualityFilter(findings);
 
-    expect(result.findings).toHaveLength(1);
-    expect(result.findings.map((f) => f.confidence)).toEqual(['high']);
-    expect(result.filterBreakdown.confidence).toBe(2);
+    expect(result.findings).toHaveLength(0);
+    expect(result.filterBreakdown.confidence).toBe(3);
   });
 
   // --- Anti-pattern blocklist ---
@@ -194,14 +194,16 @@ describe('applyQualityFilter', () => {
       makeFinding({ severity: 'high', confidence: 'high' }),
       makeFinding({ severity: 'medium', confidence: 'high' }),
       makeFinding({ severity: 'low', confidence: 'high' }),
-      makeFinding({ severity: 'nit', confidence: 'high' }),
+      makeFinding({ severity: 'nit', confidence: 'high' }), // 0.2 < 0.3 → confidence filtered first
     ];
 
     const result = applyQualityFilter(findings, { minSeverity: 'high' });
 
     const surviving = result.findings.map((f) => f.severity);
     expect(surviving).toEqual(['critical', 'high']);
-    expect(result.filterBreakdown.severity).toBe(3);
+    // nit filtered by confidence (score 0.2), medium+low filtered by severity
+    expect(result.filterBreakdown.confidence).toBe(1);
+    expect(result.filterBreakdown.severity).toBe(2);
   });
 
   it('severity filter: --severity critical shows only critical', () => {
@@ -217,19 +219,21 @@ describe('applyQualityFilter', () => {
     expect(result.filterBreakdown.severity).toBe(1);
   });
 
-  it('severity filter: --severity nit shows all (no filtering)', () => {
+  it('severity filter: --severity nit shows all that pass confidence gate', () => {
     const findings = [
       makeFinding({ severity: 'critical', confidence: 'high' }),
       makeFinding({ severity: 'high', confidence: 'high' }),
       makeFinding({ severity: 'medium', confidence: 'high' }),
       makeFinding({ severity: 'low', confidence: 'high' }),
-      makeFinding({ severity: 'nit', confidence: 'high' }),
+      makeFinding({ severity: 'nit', confidence: 'high' }), // 0.2 < 0.3 → confidence filtered
     ];
 
     const result = applyQualityFilter(findings, { minSeverity: 'nit' });
 
-    expect(result.findings).toHaveLength(5);
+    // nit is filtered by confidence gate (score 0.2 < 0.3), not by severity
+    expect(result.findings).toHaveLength(4);
     expect(result.filterBreakdown.severity).toBe(0);
+    expect(result.filterBreakdown.confidence).toBe(1);
   });
 
   // --- Edge cases ---
@@ -243,6 +247,7 @@ describe('applyQualityFilter', () => {
       confidence: 0,
       noise: 0,
       severity: 0,
+      capped: 0,
     });
   });
 
@@ -250,15 +255,15 @@ describe('applyQualityFilter', () => {
     const findings = [
       // Survives all filters
       makeFinding({ severity: 'critical', confidence: 'high' }),
-      // Filtered by confidence (medium severity, low confidence)
+      // Filtered by confidence (medium severity, low confidence → 0.3 * 0.6 = 0.18 < 0.3)
       makeFinding({ severity: 'medium', confidence: 'low' }),
-      // Filtered by noise (medium severity, high confidence, but noisy title)
+      // Filtered by noise (medium severity, high confidence → 0.6 ≥ 0.3, passes confidence, but noisy title)
       makeFinding({
         severity: 'medium',
         confidence: 'high',
         title: 'Consider adding error handling',
       }),
-      // Filtered by severity (nit, high confidence, non-noisy, but minSeverity=medium)
+      // Filtered by confidence (nit, high confidence → 1.0 * 0.2 = 0.2 < 0.3)
       makeFinding({ severity: 'nit', confidence: 'high', title: 'Real issue' }),
     ];
 
@@ -266,8 +271,9 @@ describe('applyQualityFilter', () => {
 
     expect(result.findings).toHaveLength(1);
     expect(result.filtered).toBe(3);
-    expect(result.filterBreakdown.confidence).toBe(1);
+    // medium+low and nit+high both filtered by confidence
+    expect(result.filterBreakdown.confidence).toBe(2);
     expect(result.filterBreakdown.noise).toBe(1);
-    expect(result.filterBreakdown.severity).toBe(1);
+    expect(result.filterBreakdown.severity).toBe(0);
   });
 });
