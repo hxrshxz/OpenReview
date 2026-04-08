@@ -15,6 +15,7 @@ import type { OsvClient } from '../security/dependency-scanner.js';
 import { scanDependencies } from '../security/dependency-scanner.js';
 import { reflectOnFindings, type ReflectionLLMCall } from './reflection.js';
 import { formatDiffForLLM } from '../shared/diff-formatter.js';
+import { fingerprintFindings } from './finding-fingerprint.js';
 
 // ---------------------------------------------------------------------------
 // Pipeline options
@@ -242,13 +243,16 @@ export async function runReviewPipeline(
       options.minSeverity !== undefined ? { minSeverity: options.minSeverity } : {};
     const filterResult = applyQualityFilter(reviewResult.findings, degradedFilterOpts);
 
+    const finalFindings = filterResult.findings;
+    const fingerprints = fingerprintFindings(finalFindings);
     return {
-      result: { ...reviewResult, findings: filterResult.findings },
+      result: { ...reviewResult, findings: finalFindings },
       filterBreakdown: {
         ...filterResult.filterBreakdown,
         total: filterResult.filtered,
       },
       scannerDiagnostics,
+      ...(fingerprints.size > 0 ? { fingerprints } : {}),
     };
   }
 
@@ -290,13 +294,16 @@ export async function runReviewPipeline(
   const filterOpts = options.minSeverity !== undefined ? { minSeverity: options.minSeverity } : {};
   const filterResult = applyQualityFilter(mergedResult.findings, filterOpts);
 
+  const finalResult = { ...mergedResult, findings: filterResult.findings };
+  const fingerprints = fingerprintFindings(finalResult.findings);
   return {
-    result: { ...mergedResult, findings: filterResult.findings },
+    result: finalResult,
     filterBreakdown: {
       ...filterResult.filterBreakdown,
       total: filterResult.filtered,
     },
     scannerDiagnostics,
     ...(reflectionDiagnostics !== undefined && { reflectionDiagnostics }),
+    ...(fingerprints.size > 0 ? { fingerprints } : {}),
   };
 }

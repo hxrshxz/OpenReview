@@ -273,4 +273,5 @@ export interface PipelineResult {
     readonly dropped: number;
     readonly diagnostics: readonly string[];
   };
+  readonly fingerprints?: ReadonlyMap<number, string>;
 }
