@@ -1,4 +1,7 @@
-import type { GitHubInstallationClientFactory } from '../github/app-client.js';
+import type {
+  GitHubInstallationClient,
+  GitHubInstallationClientFactory,
+} from '../github/app-client.js';
 import { buildGitHubReviewRequest, GitHubReviewRequestError } from '../github/review-request.js';
 import type { ReviewEngine, ReviewResult } from '../review/contracts.js';
 import type { OsvClient } from '../security/dependency-scanner.js';
@@ -167,6 +170,34 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
       }
     },
   };
+}
+
+/**
+ * Attempt to get an incremental diff between the last-reviewed SHA and the current HEAD.
+ * Returns null if incremental diff is not possible (force push, rebase, etc.)
+ * or if the client does not support commit comparison.
+ */
+export async function getIncrementalDiff(
+  client: GitHubInstallationClient,
+  repository: string,
+  baseSha: string,
+  headSha: string,
+): Promise<string | null> {
+  if (!client.compareCommits) {
+    return null;
+  }
+
+  try {
+    const comparison = await client.compareCommits({
+      repository,
+      base: baseSha,
+      head: headSha,
+    });
+    return comparison.diff ?? null;
+  } catch {
+    // Comparison failed (force push, rebased, etc.) — fall back to full review
+    return null;
+  }
 }
 
 function normalizeRunnerError(error: unknown): ReviewRunnerError {
