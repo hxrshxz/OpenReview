@@ -14,6 +14,7 @@ import { scanDiffForSecrets } from '../security/secret-scanner.js';
 import type { OsvClient } from '../security/dependency-scanner.js';
 import { scanDependencies } from '../security/dependency-scanner.js';
 import { reflectOnFindings, type ReflectionLLMCall } from './reflection.js';
+import { formatDiffForLLM } from '../shared/diff-formatter.js';
 
 // ---------------------------------------------------------------------------
 // Pipeline options
@@ -30,6 +31,8 @@ export interface ReviewPipelineOptions {
   readonly reflectionScoreThreshold?: number;
   /** Hard cap on the number of findings returned after reflection.  @default 7 */
   readonly maxFindings?: number;
+  /** Format the diff for LLM consumption before sending to the review engine.  @default true */
+  readonly enableContextEnrichment?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -153,10 +156,16 @@ export async function runReviewPipeline(
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const diff = input.rawDiff ?? input.request.diff;
 
+  // --- Context enrichment (format diff for LLM) ---
+  const enrichmentEnabled = options.enableContextEnrichment !== false;
+  const enrichedRequest = enrichmentEnabled
+    ? { ...input.request, diff: formatDiffForLLM(input.request.diff) }
+    : input.request;
+
   // --- Kick off LLM review + scanners in parallel ---
 
   const llmPromise = withTimeout(
-    options.reviewEngine.review(input.request),
+    options.reviewEngine.review(enrichedRequest),
     timeoutMs,
     'LLM review',
   );

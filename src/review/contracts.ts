@@ -249,6 +249,12 @@ export interface PipelineInput {
   readonly gotchaContext?: ReviewGotchaContext;
   readonly rawDiff?: string;
   readonly changedFileContents?: readonly { readonly path: string; readonly content?: string }[];
+  readonly prMetadata?: {
+    readonly title?: string;
+    readonly description?: string;
+    readonly commitMessages?: readonly string[];
+  };
+  readonly fileContents?: ReadonlyMap<string, string>;
 }
 
 export interface PipelineResult {
