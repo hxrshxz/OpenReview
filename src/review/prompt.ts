@@ -1,4 +1,9 @@
-import type { RepoIndexNode, ReviewGotchaContext, ReviewPrompt, ReviewRequest } from './contracts.js';
+import type {
+  RepoIndexNode,
+  ReviewGotchaContext,
+  ReviewPrompt,
+  ReviewRequest,
+} from './contracts.js';
 import { extractPathsFromDiff } from './path-normalizer.js';
 
 const MAX_PROMPT_CHARS = 500_000; // ~125k tokens, safe for most models
@@ -36,7 +41,7 @@ When a finding relates to a security vulnerability, include:
 - cweId: the specific CWE identifier (e.g., "CWE-79", "CWE-89", "CWE-502")
 Only include these for genuine security concerns, not code quality or style issues.
 Rules:
-- Only report concrete bugs, correctness issues, security issues, regressions, or operational risks.
+- Only report concrete bugs, correctness issues, security issues, regressions, or operational risks. Correctness issues include: calling a function or method that does not exist or has been renamed, wrong argument order or types, missing await on async calls, null/undefined dereferences, and off-by-one errors.
 - Ignore style, formatting, naming, praise, and speculative nits.
 - Every finding must be grounded in the supplied diff or pull request context.
 - Only include suggestion when you can express a concrete replacement for the changed line(s).
@@ -96,37 +101,55 @@ function renderGotchaSection(context: ReviewGotchaContext): string | null {
 }
 
 export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
-  const fileSummary = request.files && request.files.length > 0
-    ? request.files
-        .map((file) => {
-          const changeParts = [
-            typeof file.additions === 'number' ? `+${file.additions}` : null,
-            typeof file.deletions === 'number' ? `-${file.deletions}` : null,
-          ].filter((value): value is string => value !== null);
+  const fileSummary =
+    request.files && request.files.length > 0
+      ? request.files
+          .map((file) => {
+            const changeParts = [
+              typeof file.additions === 'number' ? `+${file.additions}` : null,
+              typeof file.deletions === 'number' ? `-${file.deletions}` : null,
+            ].filter((value): value is string => value !== null);
 
-          return changeParts.length > 0 ? `- ${file.path} (${changeParts.join(' / ')})` : `- ${file.path}`;
-        })
-        .join('\n')
-    : '(not provided)';
+            return changeParts.length > 0
+              ? `- ${file.path} (${changeParts.join(' / ')})`
+              : `- ${file.path}`;
+          })
+          .join('\n')
+      : '(not provided)';
 
   const reviewPolicySummary = request.reviewPolicy
     ? [
-        request.reviewPolicy.instructions ? `Instructions: ${request.reviewPolicy.instructions}` : 'Instructions: (none)',
-        request.reviewPolicy.security?.mode ? `Security mode: ${request.reviewPolicy.security.mode}` : 'Security mode: standard',
-        request.reviewPolicy.paths?.include ? `Included paths: ${request.reviewPolicy.paths.include.join(', ')}` : 'Included paths: (all)',
-        request.reviewPolicy.paths?.exclude ? `Excluded paths: ${request.reviewPolicy.paths.exclude.join(', ')}` : 'Excluded paths: (none)',
-        request.reviewPolicy.limits?.maxFiles ? `Max files: ${request.reviewPolicy.limits.maxFiles}` : null,
-        request.reviewPolicy.limits?.maxDiffLines ? `Max diff lines: ${request.reviewPolicy.limits.maxDiffLines}` : null,
-      ].filter((line): line is string => line !== null).join('\n')
+        request.reviewPolicy.instructions
+          ? `Instructions: ${request.reviewPolicy.instructions}`
+          : 'Instructions: (none)',
+        request.reviewPolicy.security?.mode
+          ? `Security mode: ${request.reviewPolicy.security.mode}`
+          : 'Security mode: standard',
+        request.reviewPolicy.paths?.include
+          ? `Included paths: ${request.reviewPolicy.paths.include.join(', ')}`
+          : 'Included paths: (all)',
+        request.reviewPolicy.paths?.exclude
+          ? `Excluded paths: ${request.reviewPolicy.paths.exclude.join(', ')}`
+          : 'Excluded paths: (none)',
+        request.reviewPolicy.limits?.maxFiles
+          ? `Max files: ${request.reviewPolicy.limits.maxFiles}`
+          : null,
+        request.reviewPolicy.limits?.maxDiffLines
+          ? `Max diff lines: ${request.reviewPolicy.limits.maxDiffLines}`
+          : null,
+      ]
+        .filter((line): line is string => line !== null)
+        .join('\n')
     : 'No repo-specific review policy was provided.';
 
   const feedbackSummary = request.feedbackContext
     ? [
         request.feedbackContext.summary,
         ...request.feedbackContext.entries.map((entry) => {
-          const target = entry.findingPath && typeof entry.findingLine === 'number'
-            ? ` on ${entry.findingPath}:${entry.findingLine}`
-            : '';
+          const target =
+            entry.findingPath && typeof entry.findingLine === 'number'
+              ? ` on ${entry.findingPath}:${entry.findingLine}`
+              : '';
           return `- ${entry.category}${target}: ${entry.reason}`;
         }),
       ].join('\n')
@@ -138,30 +161,37 @@ export function buildReviewPrompt(request: ReviewRequest): ReviewPrompt {
         request.memoryContext.diagnostics?.selectionStatus
           ? `Selection: ${request.memoryContext.diagnostics.selectionStatus}${request.memoryContext.diagnostics.reason ? ` — ${request.memoryContext.diagnostics.reason}` : ''}`
           : null,
-        ...((request.memoryContext.selectedSources && request.memoryContext.selectedSources.length > 0
+        ...(request.memoryContext.selectedSources &&
+        request.memoryContext.selectedSources.length > 0
           ? request.memoryContext.selectedSources
-          : request.memoryContext.sources).map((source) => `- ${source.title} (${source.path}): ${source.excerpt}`)),
-      ].filter((line): line is string => line !== null).join('\n')
+          : request.memoryContext.sources
+        ).map((source) => `- ${source.title} (${source.path}): ${source.excerpt}`),
+      ]
+        .filter((line): line is string => line !== null)
+        .join('\n')
     : 'No repo memory context was provided.';
 
-  const codebaseContextSection = request.codebaseContext && request.codebaseContext.relevantNodes.length > 0
-    ? [
-        '## Codebase Context',
-        '',
-        `Index status: ${request.codebaseContext.indexStatus}`,
-        'Relevant repository structure and summaries:',
-        '',
-        renderIndexNodes(request.codebaseContext.relevantNodes),
-      ].join('\n')
-    : null;
+  const codebaseContextSection =
+    request.codebaseContext && request.codebaseContext.relevantNodes.length > 0
+      ? [
+          '## Codebase Context',
+          '',
+          `Index status: ${request.codebaseContext.indexStatus}`,
+          'Relevant repository structure and summaries:',
+          '',
+          renderIndexNodes(request.codebaseContext.relevantNodes),
+        ].join('\n')
+      : null;
 
   const diffPaths = [...extractPathsFromDiff(request.diff)];
-  const diffPathsSection = diffPaths.length > 0
-    ? `Changed file paths (use EXACTLY these strings in finding.path, verbatim):\n${diffPaths.join('\n')}`
-    : 'Changed file paths: (none parsed from diff)';
+  const diffPathsSection =
+    diffPaths.length > 0
+      ? `Changed file paths (use EXACTLY these strings in finding.path, verbatim):\n${diffPaths.join('\n')}`
+      : 'Changed file paths: (none parsed from diff)';
 
-  const securityModeGuidance = request.reviewPolicy?.security?.mode === 'security'
-    ? `## Security Review Mode
+  const securityModeGuidance =
+    request.reviewPolicy?.security?.mode === 'security'
+      ? `## Security Review Mode
 
 You are in security review mode. Pay special attention to:
 - OWASP Top 10 2021 categories
@@ -173,15 +203,13 @@ You are in security review mode. Pay special attention to:
 - Broken access control
 
 For every security-related finding, you MUST include owaspCategory and cweId.`
-    : null;
+      : null;
 
   const truncationNotice = request.diffTruncated
     ? 'NOTE: This diff has been truncated to fit context limits. You are reviewing a partial diff — some files or hunks may be missing.'
     : null;
 
-  const gotchaSection = request.gotchaContext
-    ? renderGotchaSection(request.gotchaContext)
-    : null;
+  const gotchaSection = request.gotchaContext ? renderGotchaSection(request.gotchaContext) : null;
 
   const memorySection = ['Repo Memory:', memorySummary].join('\n');
 
@@ -189,12 +217,13 @@ For every security-related finding, you MUST include owaspCategory and cweId.`
     'You are OpenReview, a senior code reviewer focused on high-signal bug and risk detection.',
     'Review the provided pull request context and only surface actionable issues that could break correctness, security, reliability, or maintainability.',
     'Follow any repo-specific instructions, bounded repo memory, and path constraints when deciding what to review.',
-    'Calibrate severity carefully. Most style and naming issues should NOT be reported. Use \'nit\' only for genuinely useful observations.',
+    "Calibrate severity carefully. Most style and naming issues should NOT be reported. Use 'nit' only for genuinely useful observations.",
     'If a diff entry shows a binary file (e.g., images, compiled assets, fonts), skip it — do not generate findings for binary files.',
     // Quality gate: explicitly permit empty results and require self-assessment
     'If the diff has no issues worth reporting, return an empty findings array with outcome "neutral". No findings is a valid and desirable outcome — do NOT invent issues to fill the response.',
     'Before reporting a finding, ask yourself: "Would a senior engineer reviewing this PR agree this needs to be addressed before merge?" If the answer is no, do not report it.',
     'Calibrate confidence carefully: use "high" only for findings directly supported by the changed code, "medium" when making reasonable inferences from context, and "low" when speculating. Every finding MUST include the confidence field.',
+    'When reviewing for correctness, explicitly check: wrong or renamed function/method calls, incorrect argument order or types, missing await on async functions, null/undefined/index-out-of-bounds dereferences, and off-by-one errors in loops or slices.',
     ...(securityModeGuidance ? [securityModeGuidance] : []),
     REVIEW_OUTPUT_CONTRACT,
   ];
@@ -226,13 +255,13 @@ For every security-related finding, you MUST include owaspCategory and cweId.`
   if (totalChars > MAX_PROMPT_CHARS) {
     // Priority order: diff (essential) > gotchas > memory > codebase context
     // Remove codebase context first, then memory, then truncate gotchas
-    const codebaseIdx = userParts.findIndex(p => p.includes('Codebase Context'));
+    const codebaseIdx = userParts.findIndex((p) => p.includes('Codebase Context'));
     if (codebaseIdx !== -1 && totalChars > MAX_PROMPT_CHARS) {
       totalChars -= userParts[codebaseIdx]!.length;
       userParts.splice(codebaseIdx, 1);
     }
 
-    const memoryIdx = userParts.findIndex(p => p.startsWith('Repo Memory:'));
+    const memoryIdx = userParts.findIndex((p) => p.startsWith('Repo Memory:'));
     if (memoryIdx !== -1 && totalChars > MAX_PROMPT_CHARS) {
       totalChars -= userParts[memoryIdx]!.length;
       userParts.splice(memoryIdx, 1);

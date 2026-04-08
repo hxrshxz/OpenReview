@@ -20,15 +20,8 @@ import { withRetry, HttpStatusError } from '../shared/retry.js';
 
 const DEFAULT_TIMEOUT_MS = 360_000;
 const DEFAULT_MAX_RETRIES = 2;
-const TOKEN_EXPIRY_BUFFER_S = 60;
 
-const COPILOT_TOKEN_URL = 'https://api.github.com/copilot_internal/v2/token';
 const COPILOT_COMPLETIONS_URL = 'https://api.githubcopilot.com/chat/completions';
-
-interface CopilotTokenResponse {
-  readonly token: string;
-  readonly expires_at: number;
-}
 
 interface OpenAICompatibleResponse {
   readonly choices?: ReadonlyArray<{
@@ -44,10 +37,12 @@ interface OpenAICompatibleResponse {
 }
 
 export interface CopilotProviderOptions {
-  readonly env: Pick<Env, 'GITHUB_TOKEN' | 'COPILOT_MODEL'> | {
-    readonly GITHUB_TOKEN?: string;
-    readonly COPILOT_MODEL?: string;
-  };
+  readonly env:
+    | Pick<Env, 'GITHUB_TOKEN' | 'COPILOT_MODEL'>
+    | {
+        readonly GITHUB_TOKEN?: string;
+        readonly COPILOT_MODEL?: string;
+      };
   readonly fetch?: typeof fetch;
   readonly timeoutMs?: number;
   readonly maxRetries?: number;
@@ -65,8 +60,6 @@ class CopilotReviewProvider implements ReviewProvider {
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
-
-  private cachedToken: { token: string; expiresAt: number } | undefined;
 
   constructor(options: CopilotProviderOptions) {
     this.githubToken = options.env.GITHUB_TOKEN?.trim();
@@ -96,12 +89,15 @@ class CopilotReviewProvider implements ReviewProvider {
           const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
 
           try {
-            const copilotToken = await this.getCopilotToken();
             const response = await this.fetchImpl(COPILOT_COMPLETIONS_URL, {
               method: 'POST',
               headers: {
-                authorization: `Bearer ${copilotToken}`,
+                authorization: `Bearer ${this.githubToken}`,
                 'content-type': 'application/json',
+                'copilot-integration-id': 'vscode-chat',
+                'editor-version': 'vscode/1.96.0',
+                'editor-plugin-version': 'copilot/1.254.0',
+                'user-agent': 'GithubCopilot/1.254.0',
               },
               body: JSON.stringify({
                 model: this.model,
@@ -124,8 +120,14 @@ class CopilotReviewProvider implements ReviewProvider {
 
             if (!response.ok) {
               const headers: Record<string, string> = {};
-              response.headers.forEach((value, key) => { headers[key] = value; });
-              throw new HttpStatusError(response.status, `Copilot returned HTTP ${response.status}`, headers);
+              response.headers.forEach((value, key) => {
+                headers[key] = value;
+              });
+              throw new HttpStatusError(
+                response.status,
+                `Copilot returned HTTP ${response.status}`,
+                headers,
+              );
             }
 
             return response;
@@ -181,35 +183,6 @@ class CopilotReviewProvider implements ReviewProvider {
     }
   }
 
-  private async getCopilotToken(): Promise<string> {
-    const now = Math.floor(Date.now() / 1000);
-
-    if (this.cachedToken && this.cachedToken.expiresAt - TOKEN_EXPIRY_BUFFER_S > now) {
-      return this.cachedToken.token;
-    }
-
-    const response = await this.fetchImpl(COPILOT_TOKEN_URL, {
-      method: 'GET',
-      headers: {
-        authorization: `token ${this.githubToken}`,
-        accept: 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      throw new Error(`Failed to obtain Copilot token: HTTP ${response.status}`);
-    }
-
-    const payload = (await response.json()) as CopilotTokenResponse;
-
-    this.cachedToken = {
-      token: payload.token,
-      expiresAt: payload.expires_at,
-    };
-
-    return this.cachedToken.token;
-  }
-
   private getConfigIssue(): string | null {
     if (!this.githubToken) {
       return 'Missing GITHUB_TOKEN';
@@ -227,7 +200,13 @@ class CopilotReviewProvider implements ReviewProvider {
     };
   }
 
-  private createMalformedOutputResult({ latencyMs, usage }: { latencyMs: number; usage: ReviewUsage | undefined }): ReviewResult {
+  private createMalformedOutputResult({
+    latencyMs,
+    usage,
+  }: {
+    latencyMs: number;
+    usage: ReviewUsage | undefined;
+  }): ReviewResult {
     return {
       outcome: 'neutral',
       summary: REVIEW_DEGRADED_SUMMARY,
