@@ -3,9 +3,9 @@ import { spinner } from '@clack/prompts';
 import { loadCliEnv, type CliEnv } from '../../config/env.js';
 import { type Env } from '../../config/env.js';
 import { severityRank } from '../../review/contracts.js';
-import { applyQualityFilter } from '../../review/quality-filter.js';
 import { createReviewProviderFromEnv } from '../../review/provider-factory.js';
 import { createReviewEngine, type ReviewEngine } from '../../review/review-engine.js';
+import { runReviewPipeline } from '../../review/review-pipeline.js';
 import {
   parseOpenReviewCliArgs,
   type ReviewCommandOptions,
@@ -87,10 +87,13 @@ export async function runReviewCommand(
 
   s?.start('Analyzing changes...');
 
-  let result;
+  let pipelineResult;
   try {
-    result = await reviewEngine.review(request);
-    const n = result.findings.length;
+    pipelineResult = await runReviewPipeline(
+      { request },
+      { reviewEngine, ...(parsed.severity ? { minSeverity: parsed.severity } : {}) },
+    );
+    const n = pipelineResult.result.findings.length;
     const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
 
     if (!quiet && !isJson) {
@@ -106,10 +109,8 @@ export async function runReviewCommand(
     process.removeListener('SIGTERM', onSignal);
   }
 
-  // Apply quality filtering
-  const filterResult = applyQualityFilter(result.findings, {
-    ...(parsed.severity ? { minSeverity: parsed.severity } : {}),
-  });
+  const result = pipelineResult.result;
+  const filteredCount = pipelineResult.filterBreakdown?.total ?? 0;
 
   // Severity-based exit code: exit 1 only when --fail-on is explicitly set
   // Default: exit 1 only on review failure (provider error), exit 0 otherwise
@@ -117,24 +118,21 @@ export async function runReviewCommand(
   const hasBlockingFindings =
     failOn != null &&
     result.outcome !== 'failure' &&
-    filterResult.findings.some((f) => severityRank[f.severity] <= severityRank[failOn]);
+    result.findings.some((f) => severityRank[f.severity] <= severityRank[failOn]);
   const exitCode = result.outcome === 'failure' ? 1 : hasBlockingFindings ? 1 : 0;
 
   return {
     exitCode,
-    stdout: renderLocalReviewResult(
-      { ...result, findings: filterResult.findings },
-      {
-        ...(request.memoryContext ? { memoryContext: request.memoryContext } : {}),
-        target: {
-          mode: parsed.target.mode,
-          ...(parsed.target.baseRef ? { baseRef: parsed.target.baseRef } : {}),
-          ...(parsed.cwd ? { cwd: parsed.cwd } : {}),
-        },
-        ...(parsed.format ? { format: parsed.format } : {}),
-        ...(filterResult.filtered > 0 ? { filteredCount: filterResult.filtered } : {}),
+    stdout: renderLocalReviewResult(result, {
+      ...(request.memoryContext ? { memoryContext: request.memoryContext } : {}),
+      target: {
+        mode: parsed.target.mode,
+        ...(parsed.target.baseRef ? { baseRef: parsed.target.baseRef } : {}),
+        ...(parsed.cwd ? { cwd: parsed.cwd } : {}),
       },
-    ),
+      ...(parsed.format ? { format: parsed.format } : {}),
+      ...(filteredCount > 0 ? { filteredCount } : {}),
+    }),
     stderr: '',
   };
 }
