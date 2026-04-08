@@ -1,18 +1,33 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseReviewResult, parseReviewRequest, reviewRequestSchema, reviewFindingSchema } from '../../src/review/schema.js';
+import {
+  parseReviewResult,
+  parseReviewRequest,
+  reviewRequestSchema,
+  reviewFindingSchema,
+} from '../../src/review/schema.js';
 import { createReviewStateStore } from '../../src/storage/sqlite.js';
 import type { RepoIndexRecord } from '../../src/storage/sqlite.js';
-import { parsePullRequestCommand, PullRequestCommandError } from '../../src/github/command-handler.js';
+import {
+  parsePullRequestCommand,
+  PullRequestCommandError,
+} from '../../src/github/command-handler.js';
 import {
   matchesExcludePattern,
   countNodes,
   buildRepoTree,
   DEFAULT_EXCLUDE_PATTERNS,
 } from '../../src/indexing/tree-builder.js';
-import type { GitHubTreeClient, GitHubTreeEntry, TreeSummarizer } from '../../src/indexing/tree-builder.js';
+import type {
+  GitHubTreeClient,
+  GitHubTreeEntry,
+  TreeSummarizer,
+} from '../../src/indexing/tree-builder.js';
 import { retrieveRelevantContext } from '../../src/indexing/index-retrieval.js';
-import type { RepoIndexNode, RepoIndexRecord as ContractRepoIndexRecord } from '../../src/review/contracts.js';
+import type {
+  RepoIndexNode,
+  RepoIndexRecord as ContractRepoIndexRecord,
+} from '../../src/review/contracts.js';
 import {
   scanDiffForSecrets,
   parseDiffAddedLines,
@@ -150,9 +165,7 @@ describe('M006 S02 codebase indexing and security', () => {
         codebaseContext: {
           repository: 'owner/repo',
           headSha: 'abc123',
-          relevantNodes: [
-            { path: 'src/index.ts', type: 'file', summary: 'Entry point' },
-          ],
+          relevantNodes: [{ path: 'src/index.ts', type: 'file', summary: 'Entry point' }],
           indexStatus: 'ready',
         },
       });
@@ -176,9 +189,7 @@ describe('M006 S02 codebase indexing and security', () => {
               path: 'src',
               type: 'directory',
               summary: 'Source root',
-              children: [
-                { path: 'src/main.ts', type: 'file', summary: 'Main entry' },
-              ],
+              children: [{ path: 'src/main.ts', type: 'file', summary: 'Main entry' }],
             },
           ],
           indexStatus: 'stale',
@@ -318,7 +329,9 @@ describe('M006 S02 codebase indexing and security', () => {
     });
 
     it('does not parse /openreview indexnow as index command', () => {
-      expect(() => parsePullRequestCommand('/openreview indexnow')).toThrow(PullRequestCommandError);
+      expect(() => parsePullRequestCommand('/openreview indexnow')).toThrow(
+        PullRequestCommandError,
+      );
     });
   });
 
@@ -328,7 +341,9 @@ describe('M006 S02 codebase indexing and security', () => {
 
   describe('tree builder', () => {
     it('matchesExcludePattern returns true for node_modules', () => {
-      expect(matchesExcludePattern('node_modules/lodash/index.js', DEFAULT_EXCLUDE_PATTERNS)).toBe(true);
+      expect(matchesExcludePattern('node_modules/lodash/index.js', DEFAULT_EXCLUDE_PATTERNS)).toBe(
+        true,
+      );
     });
 
     it('matchesExcludePattern returns false for allowed paths', () => {
@@ -340,10 +355,14 @@ describe('M006 S02 codebase indexing and security', () => {
         path: '',
         type: 'directory',
         children: [
-          { path: 'src', type: 'directory', children: [
-            { path: 'src/a.ts', type: 'file' },
-            { path: 'src/b.ts', type: 'file' },
-          ] },
+          {
+            path: 'src',
+            type: 'directory',
+            children: [
+              { path: 'src/a.ts', type: 'file' },
+              { path: 'src/b.ts', type: 'file' },
+            ],
+          },
           { path: 'README.md', type: 'file' },
         ],
       };
@@ -361,13 +380,21 @@ describe('M006 S02 codebase indexing and security', () => {
       ];
 
       const mockClient: GitHubTreeClient = {
-        async getTree() { return entries; },
-        async getFileContent(_owner, _repo, path) { return `content of ${path}`; },
+        async getTree() {
+          return entries;
+        },
+        async getFileContent(_owner, _repo, path) {
+          return `content of ${path}`;
+        },
       };
 
       const mockSummarizer: TreeSummarizer = {
-        async summarizeFile(path) { return `Summary for ${path}`; },
-        async summarizeDirectory(path, _childSummaries) { return `Dir summary for ${path}`; },
+        async summarizeFile(path) {
+          return `Summary for ${path}`;
+        },
+        async summarizeDirectory(path, _childSummaries) {
+          return `Dir summary for ${path}`;
+        },
       };
 
       const { tree, nodeCount } = await buildRepoTree({
@@ -399,13 +426,21 @@ describe('M006 S02 codebase indexing and security', () => {
       }
 
       const mockClient: GitHubTreeClient = {
-        async getTree() { return entries; },
-        async getFileContent(_owner, _repo, path) { return `content of ${path}`; },
+        async getTree() {
+          return entries;
+        },
+        async getFileContent(_owner, _repo, path) {
+          return `content of ${path}`;
+        },
       };
 
       const mockSummarizer: TreeSummarizer = {
-        async summarizeFile(path) { return `Summary: ${path}`; },
-        async summarizeDirectory(path) { return `Dir: ${path}`; },
+        async summarizeFile(path) {
+          return `Summary: ${path}`;
+        },
+        async summarizeDirectory(path) {
+          return `Dir: ${path}`;
+        },
       };
 
       const { tree, nodeCount } = await buildRepoTree({
@@ -840,7 +875,6 @@ numpy==1.24.3
     it('includes owaspCategory and cweId guidance in output contract', () => {
       expect(REVIEW_OUTPUT_CONTRACT).toContain('owaspCategory');
       expect(REVIEW_OUTPUT_CONTRACT).toContain('cweId');
-      expect(REVIEW_OUTPUT_CONTRACT).toContain('OWASP Top 10 2021');
       expect(REVIEW_OUTPUT_CONTRACT).toContain('CWE');
     });
   });
@@ -897,7 +931,10 @@ numpy==1.24.3
         findReviewPublication: () => null,
         findLatestPublicationForPullRequest: () => null,
         upsertReviewPublication: (input: Record<string, unknown>) => {
-          publications.set(String(input.reviewRunId), input as Record<string, unknown> as { checkRunId?: string; summaryCommentId?: string });
+          publications.set(
+            String(input.reviewRunId),
+            input as Record<string, unknown> as { checkRunId?: string; summaryCommentId?: string },
+          );
           return {
             reviewRunId: String(input.reviewRunId),
             checkRunId: String(input.checkRunId ?? ''),
@@ -910,14 +947,21 @@ numpy==1.24.3
       };
     }
 
-    function createMockClientFactory(capturedOutputs: { title: string; summary: string; text: string }[], capturedBodies: string[]) {
+    function createMockClientFactory(
+      capturedOutputs: { title: string; summary: string; text: string }[],
+      capturedBodies: string[],
+    ) {
       return {
         createInstallationClient: () => ({
-          async createCheckRun(input: { output: { title: string; summary: string; text: string } }) {
+          async createCheckRun(input: {
+            output: { title: string; summary: string; text: string };
+          }) {
             capturedOutputs.push(input.output);
             return { id: 'check-1' };
           },
-          async updateCheckRun(input: { output: { title: string; summary: string; text: string } }) {
+          async updateCheckRun(input: {
+            output: { title: string; summary: string; text: string };
+          }) {
             capturedOutputs.push(input.output);
             return { id: 'check-1' };
           },

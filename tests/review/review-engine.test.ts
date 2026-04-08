@@ -55,7 +55,7 @@ describe('review-engine slice contract', () => {
     expect(provider.review).toHaveBeenCalledWith({
       request: reviewRequest,
       prompt: expect.objectContaining({
-        responseSchema: expect.stringContaining('Return exactly one JSON object'),
+        responseSchema: expect.stringContaining('The output must be valid JSON'),
         system: expect.stringContaining('focused on high-signal bug and risk detection'),
         user: expect.stringContaining(reviewRequest.diff),
       }),

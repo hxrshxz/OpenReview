@@ -8,49 +8,46 @@ import { extractPathsFromDiff } from './path-normalizer.js';
 
 const MAX_PROMPT_CHARS = 500_000; // ~125k tokens, safe for most models
 
-export const REVIEW_OUTPUT_CONTRACT = `Return exactly one JSON object with this shape:
-{
-  "outcome": "success" | "neutral",
-  "summary": "string",
-  "walkthroughSummary": "string (optional)",
-  "riskSummary": "string (optional)",
-  "prComplexity": { "fileCount": N, "totalAdditions": N, "totalDeletions": N, "concernCount": N, "verdict": "string" } (optional),
-  "findings": [
-    {
-      "path": "string",
-      "line": 123,
-      "severity": "critical" | "high" | "medium" | "low" | "nit",
-      "title": "string",
-      "body": "string",
-      "confidence": "low" | "medium" | "high" (optional),
-      "suggestion": "string" (optional),
-      "reproductionSteps": "string" (optional),
-      "owaspCategory": "string" (optional),
-      "cweId": "string" (optional)
-    }
-  ]
+export const REVIEW_OUTPUT_CONTRACT = `The output must be valid JSON matching this TypeScript interface:
+
+interface ReviewOutput {
+  outcome: 'success' | 'neutral';
+  summary: string;                   // 2-3 sentence high-level summary
+  walkthroughSummary?: string;       // Brief walkthrough of changes
+  riskSummary?: string;              // Key risks identified
+  prComplexity?: {
+    fileCount: number;
+    totalAdditions: number;
+    totalDeletions: number;
+    concernCount: number;            // Distinct directories or functional areas touched
+    verdict: string;                 // One sentence: well-scoped or should be split
+  };
+  findings: Array<{
+    path: string;                    // Full file path from diff header, verbatim
+    line: number;                    // Line number in the new file
+    severity: 'critical' | 'high' | 'medium' | 'low' | 'nit';
+    confidence: 'high' | 'medium' | 'low';
+    title: string;                   // One-line issue title (max 80 chars)
+    body: string;                    // What is wrong, why it matters, concrete trigger scenario
+    suggestion?: string;             // Concrete code fix if applicable
+    reproductionSteps?: string;      // Required for critical/high severity
+    owaspCategory?: string;          // e.g. "A01:2021-Broken Access Control" (security only)
+    cweId?: string;                  // e.g. "CWE-79" (security only)
+  }>;
 }
-Severity tiers:
+
+Severity definitions:
 - critical: Will crash, corrupt data, or create a security vulnerability if shipped.
 - high: Likely bug or regression that will affect users.
-- medium: Correctness concern that could cause issues under certain conditions.
+- medium: Correctness concern under specific conditions.
 - low: Minor issue with limited impact.
-- nit: Style or readability observation (only include when the finding is genuinely useful).
-When a finding relates to a security vulnerability, include:
-- owaspCategory: the relevant OWASP Top 10 2021 category (e.g., "A01:2021-Broken Access Control", "A03:2021-Injection")
-- cweId: the specific CWE identifier (e.g., "CWE-79", "CWE-89", "CWE-502")
-Only include these for genuine security concerns, not code quality or style issues.
+- nit: Genuinely useful style observation (use sparingly).
+
 Rules:
-- Only report concrete bugs, correctness issues, security issues, regressions, or operational risks. Correctness issues include: calling a function or method that does not exist or has been renamed, wrong argument order or types, missing await on async calls, null/undefined dereferences, and off-by-one errors.
-- Ignore style, formatting, naming, praise, and speculative nits.
-- Every finding must be grounded in the supplied diff or pull request context.
-- Only include suggestion when you can express a concrete replacement for the changed line(s).
-- Only use high confidence for findings that are directly supported by the changed code and context.
-- Include reproductionSteps for findings of severity critical or high — describe a concrete scenario that triggers the issue.
-- Always include prComplexity with file count, additions, deletions, concern count (number of distinct directories or functional areas touched), and a one-sentence verdict on whether the PR should be split or is well-scoped.
-- Use "success" when you found at least one actionable issue.
-- Use "neutral" when no actionable issues are present, and return an empty findings array.
-- Never return markdown fences, prose before/after the JSON, or the "failure" outcome.`;
+- Use "success" when at least one finding is reported.
+- Use "neutral" with an empty findings array when no issues are found.
+- Every finding MUST include the confidence field.
+- Never return markdown fences, prose outside JSON, or "failure" as outcome.`;
 
 function renderIndexNodes(nodes: readonly RepoIndexNode[], depth: number = 0): string {
   const indent = '  '.repeat(depth);
@@ -213,40 +210,78 @@ For every security-related finding, you MUST include owaspCategory and cweId.`
 
   const memorySection = ['Repo Memory:', memorySummary].join('\n');
 
+  // --- System prompt: instruction sandwich ---
+  // 1. Role + goal (strong opener)
+  // 2. Schema (from REVIEW_OUTPUT_CONTRACT)
+  // 3. Negative constraints
+  // 4. Domain-guided reasoning
   const systemParts = [
+    // 1. Role + goal
     'You are OpenReview, a senior code reviewer focused on high-signal bug and risk detection.',
     'Review the provided pull request context and only surface actionable issues that could break correctness, security, reliability, or maintainability.',
     'Follow any repo-specific instructions, bounded repo memory, and path constraints when deciding what to review.',
-    "Calibrate severity carefully. Most style and naming issues should NOT be reported. Use 'nit' only for genuinely useful observations.",
-    'If a diff entry shows a binary file (e.g., images, compiled assets, fonts), skip it — do not generate findings for binary files.',
-    // Quality gate: explicitly permit empty results and require self-assessment
-    'If the diff has no issues worth reporting, return an empty findings array with outcome "neutral". No findings is a valid and desirable outcome — do NOT invent issues to fill the response.',
-    'Before reporting a finding, ask yourself: "Would a senior engineer reviewing this PR agree this needs to be addressed before merge?" If the answer is no, do not report it.',
-    'Calibrate confidence carefully: use "high" only for findings directly supported by the changed code, "medium" when making reasonable inferences from context, and "low" when speculating. Every finding MUST include the confidence field.',
-    'When reviewing for correctness, explicitly check: wrong or renamed function/method calls, incorrect argument order or types, missing await on async functions, null/undefined/index-out-of-bounds dereferences, and off-by-one errors in loops or slices.',
-    ...(securityModeGuidance ? [securityModeGuidance] : []),
+
+    // 2. Schema
     REVIEW_OUTPUT_CONTRACT,
+
+    // 3. Negative constraints
+    `## Constraints
+Do NOT flag style preferences, formatting, or naming conventions unless they introduce a defect.
+Do NOT suggest adding comments, docstrings, or type annotations.
+Do NOT speculate about code outside the diff unless you can identify the specific affected code path.
+An empty findings array is acceptable and preferred over uncertain findings.
+Prefer not reporting over guessing.
+If a diff entry shows a binary file (e.g., images, compiled assets, fonts), skip it — do not generate findings for binary files.`,
+
+    // 4. Domain-guided reasoning
+    `## Reasoning guidelines
+For each potential issue, trace the data flow to verify the problem is real.
+Only report issues where you can describe a concrete trigger scenario.
+Calibrate confidence carefully: use "high" only for findings directly supported by the changed code, "medium" when making reasonable inferences from context, and "low" when speculating.
+Before reporting a finding, ask yourself: "Would a senior engineer reviewing this PR agree this needs to be addressed before merge?" If the answer is no, do not report it.`,
+
+    // Security mode (conditional)
+    ...(securityModeGuidance ? [securityModeGuidance] : []),
   ];
 
+  // --- User prompt: instruction sandwich ---
+  // 1. PR metadata
+  // 2. Repo review policy
+  // 3. Feedback / memory / gotcha context
+  // 4. Changed files list
+  // 5. Diff (in middle, surrounded by context)
+  // 6. Restatement of key rules (instruction sandwich closer)
   const userParts = [
+    // 1. PR metadata
     `Repository: ${request.repository}`,
     `Pull Request: #${request.pullRequestNumber}`,
     `Head SHA: ${request.headSha}`,
     `Title: ${request.title}`,
     `Body: ${request.body.trim() === '' ? '(empty)' : request.body}`,
+
+    // 2. Repo review policy
     'Repo Review Policy:',
     reviewPolicySummary,
+
+    // 3. Feedback / memory / gotcha context
     'Explicit Feedback Context:',
     feedbackSummary,
     memorySection,
     ...(gotchaSection ? [gotchaSection] : []),
     ...(codebaseContextSection ? [codebaseContextSection] : []),
+
+    // 4. Changed files list
     'Changed Files:',
     fileSummary,
     diffPathsSection,
+
+    // 5. Diff
     ...(truncationNotice ? [truncationNotice] : []),
     'Unified Diff:',
     request.diff,
+
+    // 6. Instruction sandwich closer
+    'REMINDER: Your output must be valid JSON matching the ReviewOutput interface above. Every finding needs a concrete trigger scenario in the body. An empty findings array is valid. Do NOT generate style, naming, or documentation suggestions.',
   ];
 
   // Holistic prompt budget — truncate lower-priority sections if total is too large

@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import stripAnsi from 'strip-ansi';
 
-import { reviewFindingSchema, reviewResultSchema, reviewRequestSchema, parseReviewResult } from '../../src/review/schema.js';
+import {
+  reviewFindingSchema,
+  reviewResultSchema,
+  reviewRequestSchema,
+  parseReviewResult,
+} from '../../src/review/schema.js';
 import { createConsensusReviewEngine } from '../../src/review/consensus-engine.js';
 import type { ReviewEngine, ReviewResult, ReviewFinding } from '../../src/review/review-engine.js';
 import { severityRank } from '../../src/review/review-engine.js';
@@ -41,19 +46,29 @@ function createFailingEngine(results: (ReviewResult | Error)[]): ReviewEngine {
 function createMockInlineClient() {
   let commentIndex = 0;
   return {
-    createReviewComment: vi.fn(async (_input: {
-      repository: string;
-      pullRequestNumber: number;
-      headSha: string;
-      path: string;
-      line: number;
-      side: 'RIGHT';
-      body: string;
-    }) => ({ id: `comment-${++commentIndex}` })),
+    createReviewComment: vi.fn(
+      async (_input: {
+        repository: string;
+        pullRequestNumber: number;
+        headSha: string;
+        path: string;
+        line: number;
+        side: 'RIGHT';
+        body: string;
+      }) => ({ id: `comment-${++commentIndex}` }),
+    ),
   };
 }
 
-function makeFinding(overrides: Partial<ReviewFinding> & { path: string; line: number; severity: ReviewFinding['severity']; title: string; body: string }): ReviewFinding {
+function makeFinding(
+  overrides: Partial<ReviewFinding> & {
+    path: string;
+    line: number;
+    severity: ReviewFinding['severity'];
+    title: string;
+    body: string;
+  },
+): ReviewFinding {
   return {
     path: overrides.path,
     line: overrides.line,
@@ -152,7 +167,13 @@ describe('Group 1: severity tiers schema validation', () => {
   });
 
   it('severityRank sorts correctly when used as a comparator', () => {
-    const severities: Array<keyof typeof severityRank> = ['nit', 'medium', 'critical', 'low', 'high'];
+    const severities: Array<keyof typeof severityRank> = [
+      'nit',
+      'medium',
+      'critical',
+      'low',
+      'high',
+    ];
     const sorted = [...severities].sort((a, b) => severityRank[a] - severityRank[b]);
 
     expect(sorted).toEqual(['critical', 'high', 'medium', 'low', 'nit']);
@@ -171,7 +192,8 @@ describe('Group 2: reproductionSteps schema', () => {
       severity: 'critical',
       title: 'SQL injection',
       body: 'Unsanitized input in query',
-      reproductionSteps: '1. Send a POST to /login with username containing a single quote\n2. Observe the raw SQL error in the response',
+      reproductionSteps:
+        '1. Send a POST to /login with username containing a single quote\n2. Observe the raw SQL error in the response',
     });
 
     expect(result.success).toBe(true);
@@ -478,7 +500,9 @@ describe('Group 5: consensus engine', () => {
 
     expect(result.outcome).toBe('failure');
     expect(result.diagnostics?.errorCode).toBe('PROVIDER_REQUEST_FAILED');
-    expect(result.diagnostics?.warnings).toContain('All review passes failed during consensus review');
+    expect(result.diagnostics?.warnings).toContain(
+      'All review passes failed during consensus review',
+    );
   });
 
   it('consensus diagnostics warning is added', async () => {
@@ -530,8 +554,20 @@ describe('Group 5: consensus engine', () => {
 describe('Group 6: publisher comment budget', () => {
   const findings: ReviewFinding[] = [
     { path: 'src/foo.ts', line: 1, severity: 'low' as const, title: 'Low issue', body: 'Low body' },
-    { path: 'src/foo.ts', line: 1, severity: 'critical' as const, title: 'Critical issue', body: 'Critical body' },
-    { path: 'src/foo.ts', line: 1, severity: 'medium' as const, title: 'Medium issue', body: 'Medium body' },
+    {
+      path: 'src/foo.ts',
+      line: 1,
+      severity: 'critical' as const,
+      title: 'Critical issue',
+      body: 'Critical body',
+    },
+    {
+      path: 'src/foo.ts',
+      line: 1,
+      severity: 'medium' as const,
+      title: 'Medium issue',
+      body: 'Medium body',
+    },
   ];
 
   it('inline publisher sorts findings by severity (critical first)', async () => {
@@ -651,11 +687,41 @@ describe('Group 7: CLI output renderer', () => {
   it('sorts findings by severity (critical first, nit last)', () => {
     const result = makeResult({
       findings: [
-        makeFinding({ path: 'a.ts', line: 1, severity: 'nit', title: 'Nit finding', body: 'nit body' }),
-        makeFinding({ path: 'b.ts', line: 2, severity: 'critical', title: 'Critical finding', body: 'critical body' }),
-        makeFinding({ path: 'c.ts', line: 3, severity: 'low', title: 'Low finding', body: 'low body' }),
-        makeFinding({ path: 'd.ts', line: 4, severity: 'high', title: 'High finding', body: 'high body' }),
-        makeFinding({ path: 'e.ts', line: 5, severity: 'medium', title: 'Medium finding', body: 'medium body' }),
+        makeFinding({
+          path: 'a.ts',
+          line: 1,
+          severity: 'nit',
+          title: 'Nit finding',
+          body: 'nit body',
+        }),
+        makeFinding({
+          path: 'b.ts',
+          line: 2,
+          severity: 'critical',
+          title: 'Critical finding',
+          body: 'critical body',
+        }),
+        makeFinding({
+          path: 'c.ts',
+          line: 3,
+          severity: 'low',
+          title: 'Low finding',
+          body: 'low body',
+        }),
+        makeFinding({
+          path: 'd.ts',
+          line: 4,
+          severity: 'high',
+          title: 'High finding',
+          body: 'high body',
+        }),
+        makeFinding({
+          path: 'e.ts',
+          line: 5,
+          severity: 'medium',
+          title: 'Medium finding',
+          body: 'medium body',
+        }),
       ],
     });
 
@@ -725,11 +791,11 @@ describe('Group 7: CLI output renderer', () => {
 
 describe('Group 8: prompt contract', () => {
   it('REVIEW_OUTPUT_CONTRACT includes all 5 severity tiers', () => {
-    expect(REVIEW_OUTPUT_CONTRACT).toContain('"critical"');
-    expect(REVIEW_OUTPUT_CONTRACT).toContain('"high"');
-    expect(REVIEW_OUTPUT_CONTRACT).toContain('"medium"');
-    expect(REVIEW_OUTPUT_CONTRACT).toContain('"low"');
-    expect(REVIEW_OUTPUT_CONTRACT).toContain('"nit"');
+    expect(REVIEW_OUTPUT_CONTRACT).toContain("'critical'");
+    expect(REVIEW_OUTPUT_CONTRACT).toContain("'high'");
+    expect(REVIEW_OUTPUT_CONTRACT).toContain("'medium'");
+    expect(REVIEW_OUTPUT_CONTRACT).toContain("'low'");
+    expect(REVIEW_OUTPUT_CONTRACT).toContain("'nit'");
   });
 
   it('REVIEW_OUTPUT_CONTRACT includes severity tier descriptions', () => {
