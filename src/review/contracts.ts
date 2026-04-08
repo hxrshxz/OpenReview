@@ -263,4 +263,8 @@ export interface PipelineResult {
     readonly secretsFound: number;
     readonly dependencyVulns: number;
   };
+  readonly reflectionDiagnostics?: {
+    readonly dropped: number;
+    readonly diagnostics: readonly string[];
+  };
 }

@@ -13,6 +13,7 @@ import { applyQualityFilter } from './quality-filter.js';
 import { scanDiffForSecrets } from '../security/secret-scanner.js';
 import type { OsvClient } from '../security/dependency-scanner.js';
 import { scanDependencies } from '../security/dependency-scanner.js';
+import { reflectOnFindings, type ReflectionLLMCall } from './reflection.js';
 
 // ---------------------------------------------------------------------------
 // Pipeline options
@@ -23,6 +24,12 @@ export interface ReviewPipelineOptions {
   readonly minSeverity?: ReviewSeverity;
   readonly osvClient?: OsvClient;
   readonly timeoutMs?: number;
+  /** If set, enables self-reflection on LLM findings before merge. */
+  readonly reflectionLLMCall?: ReflectionLLMCall;
+  /** Minimum reflection score (0-10) for a finding to survive.  @default 5 */
+  readonly reflectionScoreThreshold?: number;
+  /** Hard cap on the number of findings returned after reflection.  @default 7 */
+  readonly maxFindings?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -238,8 +245,33 @@ export async function runReviewPipeline(
 
   // --- Merge scanner findings into LLM result (with dedup) ---
 
+  // --- Self-reflection (optional, filters LLM findings before merge) ---
+  let reflectedFindings = reviewResult.findings;
+  let reflectionDiagnostics: PipelineResult['reflectionDiagnostics'];
+
+  if (options.reflectionLLMCall && reviewResult.findings.length > 0) {
+    const reflectionOpts: Parameters<typeof reflectOnFindings>[2] = {
+      llmCall: options.reflectionLLMCall,
+      ...(options.reflectionScoreThreshold !== undefined && {
+        scoreThreshold: options.reflectionScoreThreshold,
+      }),
+      ...(options.maxFindings !== undefined && { maxFindings: options.maxFindings }),
+    };
+    const reflectionResult = await reflectOnFindings(reviewResult.findings, diff, reflectionOpts);
+    reflectedFindings = reflectionResult.findings;
+    reflectionDiagnostics = {
+      dropped: reflectionResult.dropped,
+      diagnostics: reflectionResult.reflectionDiagnostics,
+    };
+  }
+
+  const reflectedResult: ReviewResult = {
+    ...reviewResult,
+    findings: reflectedFindings as readonly ReviewFinding[],
+  };
+
   const mergedResult = mergeSecurityScannerFindings(
-    reviewResult,
+    reflectedResult,
     secretFindings,
     depVulnerabilities,
   );
@@ -256,5 +288,6 @@ export async function runReviewPipeline(
       total: filterResult.filtered,
     },
     scannerDiagnostics,
+    ...(reflectionDiagnostics !== undefined && { reflectionDiagnostics }),
   };
 }
