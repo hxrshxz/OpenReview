@@ -37,8 +37,10 @@ export function mapWebhookDelivery(row: unknown): WebhookDeliveryRecord {
 
 export function mapReviewRun(row: unknown): ReviewRunRecord {
   const record = row as Record<string, unknown>;
-  const reviewRequestJson = typeof record.review_request_json === 'string' ? record.review_request_json : null;
-  const reviewResultJson = typeof record.review_result_json === 'string' ? record.review_result_json : null;
+  const reviewRequestJson =
+    typeof record.review_request_json === 'string' ? record.review_request_json : null;
+  const reviewResultJson =
+    typeof record.review_result_json === 'string' ? record.review_result_json : null;
 
   return {
     id: String(record.id),
@@ -51,8 +53,12 @@ export function mapReviewRun(row: unknown): ReviewRunRecord {
     status: record.status as ReviewRunStatus,
     ...(reviewRequestJson ? { reviewRequest: JSON.parse(reviewRequestJson) as ReviewRequest } : {}),
     ...(reviewResultJson ? { reviewResult: JSON.parse(reviewResultJson) as ReviewResult } : {}),
-    ...(typeof record.last_error_code === 'string' ? { lastErrorCode: record.last_error_code } : {}),
-    ...(typeof record.last_error_message === 'string' ? { lastErrorMessage: record.last_error_message } : {}),
+    ...(typeof record.last_error_code === 'string'
+      ? { lastErrorCode: record.last_error_code }
+      : {}),
+    ...(typeof record.last_error_message === 'string'
+      ? { lastErrorMessage: record.last_error_message }
+      : {}),
     createdAt: String(record.created_at),
     updatedAt: String(record.updated_at),
   };
@@ -60,15 +66,24 @@ export function mapReviewRun(row: unknown): ReviewRunRecord {
 
 export function mapReviewPublication(row: unknown): ReviewPublicationRecord {
   const record = row as Record<string, unknown>;
-  const inlineCommentIdsJson = typeof record.inline_comment_ids_json === 'string' ? record.inline_comment_ids_json : null;
+  const inlineCommentIdsJson =
+    typeof record.inline_comment_ids_json === 'string' ? record.inline_comment_ids_json : null;
 
   return {
     reviewRunId: String(record.review_run_id),
     ...(typeof record.check_run_id === 'string' ? { checkRunId: record.check_run_id } : {}),
-    ...(typeof record.summary_comment_id === 'string' ? { summaryCommentId: record.summary_comment_id } : {}),
-    ...(inlineCommentIdsJson ? { inlineCommentIds: JSON.parse(inlineCommentIdsJson) as string[] } : {}),
-    ...(typeof record.inline_error_code === 'string' ? { inlineErrorCode: record.inline_error_code } : {}),
-    ...(typeof record.superseded_by_run_id === 'string' ? { supersededByRunId: record.superseded_by_run_id } : {}),
+    ...(typeof record.summary_comment_id === 'string'
+      ? { summaryCommentId: record.summary_comment_id }
+      : {}),
+    ...(inlineCommentIdsJson
+      ? { inlineCommentIds: JSON.parse(inlineCommentIdsJson) as string[] }
+      : {}),
+    ...(typeof record.inline_error_code === 'string'
+      ? { inlineErrorCode: record.inline_error_code }
+      : {}),
+    ...(typeof record.superseded_by_run_id === 'string'
+      ? { supersededByRunId: record.superseded_by_run_id }
+      : {}),
     createdAt: String(record.created_at),
     updatedAt: String(record.updated_at),
   };
@@ -84,7 +99,9 @@ export function mapReviewFeedback(row: unknown): ReviewFeedbackRecord {
     reason: String(record.reason),
     ...(typeof record.finding_path === 'string' ? { findingPath: record.finding_path } : {}),
     ...(typeof record.finding_line === 'number' ? { findingLine: record.finding_line } : {}),
-    ...(typeof record.finding_fingerprint === 'string' ? { findingFingerprint: record.finding_fingerprint } : {}),
+    ...(typeof record.finding_fingerprint === 'string'
+      ? { findingFingerprint: record.finding_fingerprint }
+      : {}),
     createdAt: String(record.created_at),
   };
 }
@@ -108,7 +125,10 @@ export function isSqliteConstraintError(error: unknown): boolean {
   return error instanceof Error && /UNIQUE constraint failed/i.test(error.message);
 }
 
-export function createFindingFingerprint(path: string | undefined, line: number | undefined): string | null {
+export function createFindingFingerprint(
+  path: string | undefined,
+  line: number | undefined,
+): string | null {
   if (!path || typeof line !== 'number') {
     return null;
   }
@@ -132,5 +152,10 @@ export function mapRepoGotcha(row: unknown): RepoGotchaRecord {
     firstSeen: String(record.first_seen),
     lastSeen: String(record.last_seen),
     expiresAt: String(record.expires_at),
+    confidence: record.confidence != null ? Number(record.confidence) : 1.0,
+    ...(typeof record.last_reinforced_at === 'string'
+      ? { lastReinforcedAt: record.last_reinforced_at }
+      : {}),
+    reinforcementCount: record.reinforcement_count != null ? Number(record.reinforcement_count) : 1,
   };
 }

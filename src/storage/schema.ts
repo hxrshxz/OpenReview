@@ -104,11 +104,23 @@ export function initializeDatabase(db: Database.Database): void {
   ensureColumn(db, 'review_publications', 'inline_comment_ids_json', 'TEXT');
   ensureColumn(db, 'review_publications', 'inline_error_code', 'TEXT');
   ensureColumn(db, 'review_publications', 'superseded_by_run_id', 'TEXT');
+
+  ensureColumn(db, 'review_feedback', 'finding_fingerprint', 'TEXT');
+
+  ensureColumn(db, 'repo_gotchas', 'confidence', 'REAL NOT NULL DEFAULT 1.0');
+  ensureColumn(db, 'repo_gotchas', 'last_reinforced_at', 'TEXT');
+  ensureColumn(db, 'repo_gotchas', 'reinforcement_count', 'INTEGER NOT NULL DEFAULT 1');
 }
 
-export function ensureColumn(db: Database.Database, table: string, column: string, type: string): void {
+export function ensureColumn(
+  db: Database.Database,
+  table: string,
+  column: string,
+  type: string,
+): void {
   const validIdentifier = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
-  if (!validIdentifier.test(table) || !validIdentifier.test(column) || !validIdentifier.test(type)) {
+  const validTypeExpr = /^[a-zA-Z_][a-zA-Z0-9_ .()]*$/;
+  if (!validIdentifier.test(table) || !validIdentifier.test(column) || !validTypeExpr.test(type)) {
     throw new Error(`Invalid SQL identifier in ensureColumn: ${table}.${column} ${type}`);
   }
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<Record<string, unknown>>;
@@ -119,7 +131,9 @@ export function ensureColumn(db: Database.Database, table: string, column: strin
 }
 
 export function ensureWebhookDeliveriesHeadShaNullable(db: Database.Database): void {
-  const columns = db.prepare('PRAGMA table_info(webhook_deliveries)').all() as Array<Record<string, unknown>>;
+  const columns = db.prepare('PRAGMA table_info(webhook_deliveries)').all() as Array<
+    Record<string, unknown>
+  >;
   const headShaColumn = columns.find((entry) => entry.name === 'head_sha');
   if (!headShaColumn || Number(headShaColumn.notnull) === 0) {
     return;

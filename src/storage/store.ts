@@ -100,6 +100,9 @@ export interface RepoGotchaRecord {
   readonly firstSeen: string;
   readonly lastSeen: string;
   readonly expiresAt: string;
+  readonly confidence: number;
+  readonly lastReinforcedAt?: string;
+  readonly reinforcementCount: number;
 }
 
 export interface UpsertGotchaInput {
@@ -140,16 +143,29 @@ export interface CreateReviewRunInput {
 }
 
 export interface ReviewStateStore {
-  createWebhookDelivery(input: CreateWebhookDeliveryInput): { created: boolean; record: WebhookDeliveryRecord };
+  createWebhookDelivery(input: CreateWebhookDeliveryInput): {
+    created: boolean;
+    record: WebhookDeliveryRecord;
+  };
   markWebhookDeliveryAccepted(deliveryId: string, reviewRunId: string): void;
   markWebhookDeliveryFailed(deliveryId: string, errorCode: string, errorMessage: string): void;
   findWebhookDelivery(deliveryId: string): WebhookDeliveryRecord | null;
   createReviewRun(input: CreateReviewRunInput): ReviewRunRecord;
-  updateReviewRunContext(reviewRunId: string, input: { phase: ReviewRunPhase; status: ReviewRunStatus; reviewRequest: ReviewRequest }): void;
-  updateReviewRunResult(reviewRunId: string, input: { phase: ReviewRunPhase; status: ReviewRunStatus; reviewResult: ReviewResult }): void;
+  updateReviewRunContext(
+    reviewRunId: string,
+    input: { phase: ReviewRunPhase; status: ReviewRunStatus; reviewRequest: ReviewRequest },
+  ): void;
+  updateReviewRunResult(
+    reviewRunId: string,
+    input: { phase: ReviewRunPhase; status: ReviewRunStatus; reviewResult: ReviewResult },
+  ): void;
   failReviewRun(reviewRunId: string, input: { errorCode: string; errorMessage: string }): void;
   findReviewRun(reviewRunId: string): ReviewRunRecord | null;
-  findReviewRunByIdentity(input: { repository: string; pullRequestNumber: number; headSha: string }): ReviewRunRecord | null;
+  findReviewRunByIdentity(input: {
+    repository: string;
+    pullRequestNumber: number;
+    headSha: string;
+  }): ReviewRunRecord | null;
   upsertReviewPublication(input: {
     reviewRunId: string;
     checkRunId?: string;
@@ -159,7 +175,11 @@ export interface ReviewStateStore {
   }): ReviewPublicationRecord;
   markPublicationSuperseded(reviewRunId: string, supersededByRunId: string): void;
   findReviewPublication(reviewRunId: string): ReviewPublicationRecord | null;
-  findLatestPublicationForPullRequest(input: { repository: string; pullRequestNumber: number; excludeReviewRunId?: string }): ReviewPublicationRecord | null;
+  findLatestPublicationForPullRequest(input: {
+    repository: string;
+    pullRequestNumber: number;
+    excludeReviewRunId?: string;
+  }): ReviewPublicationRecord | null;
   recordReviewFeedback(input: {
     repository: string;
     pullRequestNumber: number;
@@ -180,7 +200,11 @@ export interface ReviewStateStore {
     findingPath?: string;
     findingLine?: number;
   }): { status: 'recorded' | 'duplicate'; deliveryId: string };
-  listReviewFeedback(input: { repository: string; pullRequestNumber: number; limit?: number }): ReviewFeedbackRecord[];
+  listReviewFeedback(input: {
+    repository: string;
+    pullRequestNumber: number;
+    limit?: number;
+  }): ReviewFeedbackRecord[];
   listRecentReviewFeedback(limit?: number): ReviewFeedbackRecord[];
   listWebhookDeliveries(): WebhookDeliveryRecord[];
   listReviewRuns(): ReviewRunRecord[];
@@ -198,6 +222,11 @@ export interface ReviewStateStore {
   upsertGotcha(input: UpsertGotchaInput): RepoGotchaRecord;
   findActiveGotchas(installationId: number, repo: string): RepoGotchaRecord[];
   aggregateGotchasFromFeedback(installationId: number, repo: string): void;
+  getRepoFeedbackStats(repoFullName: string): {
+    accepted: number;
+    dismissed: number;
+    byReason: Record<string, number>;
+  };
   close(): void;
 }
 
@@ -229,7 +258,9 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
     SET status = 'failed', error_code = @errorCode, error_message = @errorMessage
     WHERE delivery_id = @deliveryId
   `);
-  const selectAllDeliveries = db.prepare(`SELECT * FROM webhook_deliveries ORDER BY received_at DESC LIMIT 200`);
+  const selectAllDeliveries = db.prepare(
+    `SELECT * FROM webhook_deliveries ORDER BY received_at DESC LIMIT 200`,
+  );
 
   const insertRun = db.prepare(`
     INSERT INTO review_runs (
@@ -307,7 +338,9 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
         updated_at = @updatedAt
     WHERE review_run_id = @reviewRunId
   `);
-  const selectPublicationByRunId = db.prepare(`SELECT * FROM review_publications WHERE review_run_id = ?`);
+  const selectPublicationByRunId = db.prepare(
+    `SELECT * FROM review_publications WHERE review_run_id = ?`,
+  );
   const selectLatestPublicationForPullRequest = db.prepare(`
     SELECT rp.*
     FROM review_publications rp
@@ -318,7 +351,9 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
     ORDER BY rr.created_at DESC
     LIMIT 1
   `);
-  const selectAllPublications = db.prepare(`SELECT * FROM review_publications ORDER BY created_at DESC LIMIT 200`);
+  const selectAllPublications = db.prepare(
+    `SELECT * FROM review_publications ORDER BY created_at DESC LIMIT 200`,
+  );
   const insertFeedback = db.prepare(`
     INSERT INTO review_feedback (
       repository,
@@ -360,60 +395,62 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
       LIMIT -1 OFFSET @limit
     )
   `);
-  const recordFeedbackDeliveryTransaction = db.transaction((input: {
-    deliveryId: string;
-    eventName: string;
-    action: string;
-    repository: string;
-    pullRequestNumber: number;
-    installationId: number;
-    category: ReviewFeedbackRecord['category'];
-    reason: string;
-    findingPath?: string;
-    findingLine?: number;
-  }): { status: 'recorded' | 'duplicate'; deliveryId: string } => {
-    const existing = selectDeliveryById.get(input.deliveryId);
-    if (existing) {
+  const recordFeedbackDeliveryTransaction = db.transaction(
+    (input: {
+      deliveryId: string;
+      eventName: string;
+      action: string;
+      repository: string;
+      pullRequestNumber: number;
+      installationId: number;
+      category: ReviewFeedbackRecord['category'];
+      reason: string;
+      findingPath?: string;
+      findingLine?: number;
+    }): { status: 'recorded' | 'duplicate'; deliveryId: string } => {
+      const existing = selectDeliveryById.get(input.deliveryId);
+      if (existing) {
+        return {
+          status: 'duplicate',
+          deliveryId: input.deliveryId,
+        };
+      }
+
+      const createdAt = now().toISOString();
+      insertFeedback.run({
+        repository: input.repository,
+        pullRequestNumber: input.pullRequestNumber,
+        category: input.category,
+        reason: input.reason,
+        findingPath: input.findingPath ?? null,
+        findingLine: input.findingLine ?? null,
+        findingFingerprint: createFindingFingerprint(input.findingPath, input.findingLine),
+        createdAt,
+      });
+      pruneFeedbackForPullRequest.run({
+        repository: input.repository,
+        pullRequestNumber: input.pullRequestNumber,
+        limit: MAX_REVIEW_FEEDBACK_PER_PULL_REQUEST,
+      });
+
+      insertDelivery.run({
+        deliveryId: input.deliveryId,
+        eventName: input.eventName,
+        action: input.action,
+        repository: input.repository,
+        pullRequestNumber: input.pullRequestNumber,
+        headSha: null,
+        installationId: input.installationId,
+        status: 'recorded',
+        receivedAt: now().toISOString(),
+      });
+
       return {
-        status: 'duplicate',
+        status: 'recorded',
         deliveryId: input.deliveryId,
       };
-    }
-
-    const createdAt = now().toISOString();
-    insertFeedback.run({
-      repository: input.repository,
-      pullRequestNumber: input.pullRequestNumber,
-      category: input.category,
-      reason: input.reason,
-      findingPath: input.findingPath ?? null,
-      findingLine: input.findingLine ?? null,
-      findingFingerprint: createFindingFingerprint(input.findingPath, input.findingLine),
-      createdAt,
-    });
-    pruneFeedbackForPullRequest.run({
-      repository: input.repository,
-      pullRequestNumber: input.pullRequestNumber,
-      limit: MAX_REVIEW_FEEDBACK_PER_PULL_REQUEST,
-    });
-
-    insertDelivery.run({
-      deliveryId: input.deliveryId,
-      eventName: input.eventName,
-      action: input.action,
-      repository: input.repository,
-      pullRequestNumber: input.pullRequestNumber,
-      headSha: null,
-      installationId: input.installationId,
-      status: 'recorded',
-      receivedAt: now().toISOString(),
-    });
-
-    return {
-      status: 'recorded',
-      deliveryId: input.deliveryId,
-    };
-  });
+    },
+  );
 
   const upsertRepoIndex = db.prepare(`
     INSERT INTO repo_index (
@@ -457,10 +494,12 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
   const upsertGotchaStmt = db.prepare(`
     INSERT INTO repo_gotchas (
       installation_id, repo, pattern_type, category, title, description, file_pattern,
-      evidence_count, first_seen, last_seen, expires_at
+      evidence_count, first_seen, last_seen, expires_at,
+      confidence, last_reinforced_at, reinforcement_count
     ) VALUES (
       @installationId, @repo, @patternType, @category, @title, @description, @filePattern,
-      1, @firstSeen, @lastSeen, @expiresAt
+      1, @firstSeen, @lastSeen, @expiresAt,
+      1.0, @lastReinforcedAt, 1
     )
     ON CONFLICT(installation_id, repo, pattern_type, category, title) DO UPDATE SET
       description = excluded.description,
@@ -471,7 +510,10 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
         WHEN repo_gotchas.evidence_count + 1 > ${GOTCHA_STRONG_EVIDENCE_THRESHOLD}
         THEN excluded.expires_at
         ELSE repo_gotchas.expires_at
-      END
+      END,
+      confidence = 1.0,
+      last_reinforced_at = excluded.last_reinforced_at,
+      reinforcement_count = repo_gotchas.reinforcement_count + 1
   `);
 
   const selectActiveGotchasStmt = db.prepare(`
@@ -507,6 +549,13 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
     WHERE repository = @repo
     ORDER BY created_at DESC
     LIMIT 50
+  `);
+
+  const selectFeedbackStatsByRepo = db.prepare(`
+    SELECT category, reason, COUNT(*) as cnt
+    FROM review_feedback
+    WHERE repository = @repository
+    GROUP BY category, reason
   `);
 
   return {
@@ -607,7 +656,9 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
         reviewRunId: input.reviewRunId,
         checkRunId: input.checkRunId ?? null,
         summaryCommentId: input.summaryCommentId ?? null,
-        inlineCommentIdsJson: input.inlineCommentIds ? JSON.stringify(input.inlineCommentIds) : null,
+        inlineCommentIdsJson: input.inlineCommentIds
+          ? JSON.stringify(input.inlineCommentIds)
+          : null,
         inlineErrorCode: input.inlineErrorCode ?? null,
         createdAt: timestamp,
         updatedAt: timestamp,
@@ -656,7 +707,9 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
         limit: MAX_REVIEW_FEEDBACK_PER_PULL_REQUEST,
       });
 
-      const insertedRow = db.prepare('SELECT * FROM review_feedback WHERE feedback_id = ?').get(result.lastInsertRowid);
+      const insertedRow = db
+        .prepare('SELECT * FROM review_feedback WHERE feedback_id = ?')
+        .get(result.lastInsertRowid);
       return mapReviewFeedback(insertedRow);
     },
 
@@ -667,11 +720,14 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
     listReviewFeedback(input) {
       const limit = input.limit ?? 5;
 
-      return selectFeedbackForPullRequest.all({
-        repository: input.repository,
-        pullRequestNumber: input.pullRequestNumber,
-        limit,
-      }).map(mapReviewFeedback).reverse();
+      return selectFeedbackForPullRequest
+        .all({
+          repository: input.repository,
+          pullRequestNumber: input.pullRequestNumber,
+          limit,
+        })
+        .map(mapReviewFeedback)
+        .reverse();
     },
 
     listRecentReviewFeedback(limit = 8) {
@@ -736,6 +792,7 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
         firstSeen: timestamp,
         lastSeen: timestamp,
         expiresAt,
+        lastReinforcedAt: timestamp,
       });
 
       const row = selectGotchaByIdentity.get({
@@ -772,7 +829,10 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
     },
 
     aggregateGotchasFromFeedback(installationId, repo) {
-      const counts = countFeedbackByCategory.all({ repo }) as Array<{ category: string; cnt: number }>;
+      const counts = countFeedbackByCategory.all({ repo }) as Array<{
+        category: string;
+        cnt: number;
+      }>;
       const countMap = new Map(counts.map((row) => [row.category, row.cnt]));
 
       const falsePositiveCount = countMap.get('false_positive') ?? 0;
@@ -835,6 +895,32 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
       }
 
       // Conflicting signals → no gotcha (skip if both helpful and false_positive are high)
+    },
+
+    getRepoFeedbackStats(repoFullName) {
+      const ACCEPTED_CATEGORIES = new Set(['helpful', 'accepted_risk']);
+      const DISMISSED_CATEGORIES = new Set(['false_positive', 'not_helpful', 'ignore']);
+
+      const rows = selectFeedbackStatsByRepo.all({ repository: repoFullName }) as Array<{
+        category: string;
+        reason: string;
+        cnt: number;
+      }>;
+
+      let accepted = 0;
+      let dismissed = 0;
+      const byReason: Record<string, number> = {};
+
+      for (const row of rows) {
+        if (ACCEPTED_CATEGORIES.has(row.category)) {
+          accepted += row.cnt;
+        } else if (DISMISSED_CATEGORIES.has(row.category)) {
+          dismissed += row.cnt;
+        }
+        byReason[row.reason] = (byReason[row.reason] ?? 0) + row.cnt;
+      }
+
+      return { accepted, dismissed, byReason };
     },
 
     close() {
