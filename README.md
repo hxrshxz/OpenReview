@@ -1,6 +1,6 @@
 # OpenReview
 
-> AI-powered PR reviews — posted as GitHub Check Runs and sticky comments — with zero friction.
+> Production-grade AI code review — unified pipeline, self-reflection, tree-sitter context, and persistent memory.
 
 ![CI](https://github.com/hxrshxz/OpenReview/actions/workflows/ci.yml/badge.svg)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -14,152 +14,200 @@
 
 | Scenario | Fit |
 |---|---|
-| Want automated, structured LLM review on every PR | ✅ |
-| Need to plug in OpenRouter / Anthropic / any OpenAI-compatible API | ✅ |
-| Want to run reviews locally with no GitHub App | ✅ |
-| Need per-repo config and path filtering | ✅ |
-| Need a human-in-the-loop review workflow | ❌ (wrong tool) |
+| Automated, structured LLM review on every PR | ✅ |
+| Local CLI review with no GitHub App | ✅ |
+| 11 LLM providers including local/offline | ✅ |
+| Self-improving — learns from feedback over time | ✅ |
+| Human-in-the-loop review workflow | ❌ (wrong tool) |
 
 ---
 
-## Screenshots
-
-### PR Review
-
-![PR Review](docs/assets/pr-review-full.png)
-
-### Review Comment
-
-![Review Comment](docs/assets/review-comment-top.png)
-
----
-
-## What it does
-
-OpenReview installs as a GitHub App. When a PR is opened (or re-synced), it:
-
-1. Fetches the diff, filters by your `.openreview.yml` rules
-2. Injects repo context (`README.md`, `package.json`, `tsconfig.json`, `docs/architecture.md`) into the LLM prompt
-3. Posts structured findings as **inline PR comments** + a **sticky summary comment**
-4. Creates a **GitHub Check Run** with pass/fail status
+## How it works
 
 ```
-┌─ GitHub Webhook ─────────────────────────────────────────────┐
-│  pull_request (opened / synchronize / ready_for_review)      │
-└──────────────────────┬───────────────────────────────────────┘
-                       │
-                  Fastify Server
-                       │
-          ┌────────────▼────────────┐
-          │   Diff + Repo Context   │
-          │   Path filter applied   │
-          └────────────┬────────────┘
-                       │
-            LLM Provider (your choice)
-                       │
-          ┌────────────▼────────────┐
-          │  Structured Findings    │
-          │  severity / file / line │
-          └──┬──────────────────────┘
-             │              │
-     Inline PR          Check Run +
-     Comments           Summary Comment
+  ┌─────────────────────────────┐     ┌─────────────────────────────┐
+  │      GitHub App Path        │     │         CLI Path             │
+  │                             │     │                              │
+  │  GitHub Webhook             │     │  openrev review --staged     │
+  │   pull_request.opened       │     │  openrev review --committed  │
+  │   issue_comment (/openrev)  │     │  openrev review --all        │
+  │         │                   │     │         │                    │
+  │  Fastify Server             │     │  git-diff.ts                 │
+  │   HMAC-SHA256 verify        │     │  local-review-request.ts     │
+  │   delivery dedup            │     │         │                    │
+  │         │                   │     │         │                    │
+  │  review-runner.ts           │     │         │                    │
+  │   dedup by repo+PR+sha      │     │         │                    │
+  │   build ReviewRequest       │     │         │                    │
+  │    ├─ diff + file list      │     │         │                    │
+  │    ├─ .openreview.yml       │     │         │                    │
+  │    ├─ repo memory (BM25)    │     │         │                    │
+  │    └─ gotchas + rules       │     │         │                    │
+  └──────────────┬──────────────┘     └─────────┬────────────────────┘
+                 │                              │
+                 └──────────────┬───────────────┘
+                                │
+                                ▼
+  ╔═══════════════════════════════════════════════════════════════════╗
+  ║               Unified Review Pipeline                             ║
+  ║               src/review/review-pipeline.ts                       ║
+  ║                                                                   ║
+  ║  Stage 1  filterFiles        35 exclusion patterns               ║
+  ║           (lock files, images, generated code, fonts...)          ║
+  ║                │                                                  ║
+  ║  Stage 2  preprocessDiff     char cap + LLM-friendly format       ║
+  ║           ---new_hunk--- / ---old_hunk--- with line numbers       ║
+  ║                │                                                  ║
+  ║  Stage 3  enrichContext      tree-sitter function expansion        ║
+  ║           expand diff hunks to enclosing function boundaries       ║
+  ║           (3× cap per LAURA framework; graceful fallback)          ║
+  ║                │                                                  ║
+  ║                ├────────────────────────────────┐                 ║
+  ║                │ [parallel]                     │                 ║
+  ║  Stage 4  reviewEngine       Stage 6  scanners                   ║
+  ║           instruction-sandwich prompt           │                 ║
+  ║           TypeScript schema-in-prompt           ├─ secret-scanner ║
+  ║           → LLM call → parse → normalize        └─ dep-scanner   ║
+  ║                │               (OSV advisories) │                 ║
+  ║                └────────────────────────────────┘                 ║
+  ║                │                                                  ║
+  ║  Stage 5  selfReflect        second LLM pass scores 0–10          ║
+  ║           drop findings below threshold (default 5)               ║
+  ║           (optional; enabled when reflection LLM configured)      ║
+  ║                │                                                  ║
+  ║  Stage 7  mergeFindings      dedup scanner vs LLM findings         ║
+  ║           sort by severity (critical → nit)                       ║
+  ║                │                                                  ║
+  ║  Stage 8  qualityFilter      severity-weighted confidence gate     ║
+  ║           score = confidence_weight × severity_weight ≥ 0.3       ║
+  ║           noise pattern blocklist (9 patterns)                    ║
+  ║           hard cap: max 7 findings                                ║
+  ║                │                                                  ║
+  ║  Stage 9  fingerprint        SHA-256(path+severity+title)[0:16]   ║
+  ║           stable across line number changes + force pushes        ║
+  ║                                                                   ║
+  ╚═══════════════════════════════════════════════════════════════════╝
+                                │
+              ┌─────────────────┴──────────────────┐
+              │                                    │
+              ▼ (GitHub App)                        ▼ (CLI)
+  ┌───────────────────────────┐       ┌────────────────────────────┐
+  │   GitHub Publisher        │       │   Terminal Renderer        │
+  │                           │       │                            │
+  │   Check Run: in_progress  │       │   text  → color table      │
+  │        ↓                  │       │   json  → raw JSON stdout  │
+  │   Inline PR comments      │       │   agent → machine-readable │
+  │   (file + line)           │       │                            │
+  │        ↓                  │       │   exit 0  (clean)          │
+  │   Sticky summary comment  │       │   exit 1  (findings above  │
+  │   <!-- openreview:summary │       │           --fail-on sev.)  │
+  │   <!-- openreview:meta    │       └────────────────────────────┘
+  │     sha=...               │
+  │     fingerprints=[...]    │
+  │        ↓                  │
+  │   Check Run: conclusion   │
+  └───────────────────────────┘
 ```
 
 ---
 
-## Quickstart — 3 minutes to first review
+## Memory and learning
 
-### Option A: Local CLI (no GitHub App)
+```
+  ┌──────────────────────────────────────────────────────────────────┐
+  │                   SQLite (persistent, per-repo)                   │
+  │                                                                   │
+  │  review_memory                                                    │
+  │   README, package.json, tsconfig, docs/*.md excerpts             │
+  │   → BM25-ranked retrieval at review time                         │
+  │   → top-3 sources injected as "Repo Memory" in prompt            │
+  │                                                                   │
+  │  repo_gotchas (learned from feedback)                             │
+  │   SUPPRESS  — known false positive patterns                       │
+  │   CAUTION   — areas needing extra care                            │
+  │   CONVENTION — team-specific style rules                          │
+  │   confidence: 0.0–1.0  decay: 0.95^weeks  min: 0.3               │
+  │   → injected as [IGNORE] / [ENFORCE] directives in prompt        │
+  │   → post-review: SUPPRESS findings dropped if confidence > 0.7   │
+  │                                                                   │
+  │  .openreview/rules.md  (per-repo, committed to source)            │
+  │   team-defined rules injected verbatim into system prompt         │
+  │   (capped at 2000 chars)                                          │
+  │                                                                   │
+  │  review_runs + review_feedback + review_publications              │
+  │   full lifecycle tracking: collecting→queued→reviewed             │
+  │   accepted / dismissed / false_positive signals                   │
+  └──────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Quickstart
+
+### Option A: Local CLI (no GitHub App needed)
 
 ```bash
 git clone https://github.com/hxrshxz/OpenReview
-cd openreview && npm install
+cd OpenReview && npm install
 
-# Review your staged changes
+# Review staged changes
 OPENREVIEW_PROVIDER=openrouter \
-OPENROUTER_API_KEY=sk-... \
+OPENROUTER_API_KEY=sk-or-... \
 OPENROUTER_MODEL=anthropic/claude-3.5-sonnet \
 npm run openrev -- review --staged
 
-# Or review committed changes relative to main
+# Review committed changes relative to main
 npm run openrev -- review --committed --base main
 
-# Or review committed plus tracked uncommitted changes relative to origin/main as JSON
+# Output as JSON
 npm run openrev -- review --all --base origin/main --format json
 ```
 
-That's it. No webhook, no app, no infra.
+No webhook, no app, no infra.
 
 ---
 
-### Option B: GitHub App (full automation)
+### Option B: GitHub App (automated reviews on every PR)
 
 **Step 1 — Create the GitHub App (one-time)**
 
 1. Go to https://github.com/settings/apps/new
 2. Set **Webhook URL** → `https://your-host/webhooks/github`
-3. Set permissions:
-
-   | Permission | Level |
-   |---|---|
-   | Pull requests | Read & Write |
-   | Checks | Read & Write |
-   | Issues | Read & Write |
-   | Metadata | Read |
-
-4. Subscribe to events: `pull_request`, `issue_comment`
-5. Generate and download the **private key**
+3. Permissions: Pull requests (R/W), Checks (R/W), Issues (R/W), Metadata (R)
+4. Events: `pull_request`, `issue_comment`
+5. Generate and download the private key
 
 **Step 2 — Configure**
 
 ```bash
-npm install && cp .env.example .env
+cp .env.example .env
 ```
 
-Edit `.env`:
-
 ```env
-# GitHub App
 GITHUB_APP_ID=123456
 GITHUB_APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\n..."
 GITHUB_WEBHOOK_SECRET=your-secret
-
-# Storage
 DATABASE_PATH=./data/openreview.db
 
-# LLM — pick one provider block:
-
-# OpenRouter
+# Pick one LLM provider:
 OPENREVIEW_PROVIDER=openrouter
 OPENROUTER_API_KEY=sk-or-...
 OPENROUTER_MODEL=anthropic/claude-3.5-sonnet
-
-# Anthropic
-# OPENREVIEW_PROVIDER=anthropic
-# ANTHROPIC_API_KEY=sk-ant-...
-# ANTHROPIC_MODEL=claude-3-5-sonnet-20241022
-
-# OpenAI-compatible (Ollama, Together, Azure, etc.)
-# OPENREVIEW_PROVIDER=openai-compatible
-# OPENAI_COMPAT_BASE_URL=http://localhost:11434/v1
-# OPENAI_COMPAT_API_KEY=ollama
-# OPENAI_COMPAT_MODEL=llama3
 ```
 
 **Step 3 — Run**
 
 ```bash
-docker compose up          # recommended (includes SQLite persistence)
+docker compose up          # recommended
 # or
-npm run dev                # local dev with hot reload
+npm run dev                # local dev, hot reload
 ```
 
-**Step 4 — Install the app**
+**Step 4 — Install the app on your repos**
 
-Install your GitHub App on the target repos. The next PR opened triggers a review automatically.
+The next PR triggers a review automatically.
 
-> **Local dev webhook:** GitHub requires a public HTTPS URL. Use [smee.io](https://smee.io) or [ngrok](https://ngrok.com) to tunnel `localhost:3000` during development.
+> For local dev: use [smee.io](https://smee.io) or [ngrok](https://ngrok.com) to tunnel `localhost:3000`.
 
 ---
 
@@ -168,51 +216,102 @@ Install your GitHub App on the target repos. The next PR opened triggers a revie
 Add `.openreview.yml` to your repo root:
 
 ```yaml
-# Optional — all fields have defaults
-instructions: "Focus on security vulnerabilities and performance regressions."
+instructions: "Focus on security and correctness. Ignore style."
 paths:
   include:
     - "src/**"
     - "lib/**"
   exclude:
     - "**/*.test.ts"
-    - "**/*.spec.ts"
     - "dist/**"
 limits:
-  maxFiles: 20          # default: 30
-  maxDiffLines: 500     # default: 1000
+  maxFiles: 20
+  maxDiffLines: 500
+security:
+  mode: security    # heightened security scan mode
+triggers:
+  automatic: true   # auto-review new PRs
+  commands: true    # /openreview slash commands enabled
 ```
 
-The file is read from the repo at review time — no server restart needed.
+Read live at review time — no restart needed. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for full reference.
+
+---
+
+## Team rules
+
+Add `.openreview/rules.md` to your repo root to define team conventions the reviewer must follow:
+
+```markdown
+# Review Rules
+
+- All async functions must have error handling.
+- Never commit hardcoded credentials.
+- SQL queries must use parameterized statements.
+```
+
+The rules are injected into the system prompt verbatim (truncated at 2000 chars).
 
 ---
 
 ## Slash commands
 
-Post a comment on any PR to trigger:
+Post a comment on any PR:
 
 ```
-/openreview rerun                      # re-run full review on latest commit
-/openreview review path src/auth/**    # review only files matching glob
+/openreview rerun                      — re-run full review on latest commit
+/openreview review path src/auth/**    — review only files matching glob
 ```
 
 ---
 
 ## LLM Providers
 
-| Provider | `OPENREVIEW_PROVIDER` | Required env vars | Notes |
-|---|---|---|---|
-| OpenRouter | `openrouter` | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | Access 100+ models via single API |
-| Anthropic | `anthropic` | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Claude models direct |
-| OpenAI | `openai` | `OPENAI_API_KEY`, `OPENAI_MODEL` | GPT models direct |
-| Gemini | `gemini` | `GEMINI_API_KEY`, `GEMINI_MODEL` | Google Gemini models |
-| Ollama | `ollama` | `OLLAMA_MODEL` | Local models, fully offline |
-| LM Studio | `lm-studio` | `LM_STUDIO_MODEL` | Local models via LM Studio |
-| llama.cpp | `llamacpp` | `LLAMACPP_MODEL` | Local models via llama.cpp server |
-| AWS Bedrock | `bedrock` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `BEDROCK_MODEL` | Claude/other models via AWS |
-| Vertex AI | `vertex` | `VERTEX_PROJECT`, `VERTEX_MODEL` | Google Cloud models |
-| GitHub Copilot | `copilot` | `GITHUB_TOKEN` | Copilot models |
-| OpenAI-compatible | `openai-compatible` | `OPENAI_COMPAT_API_KEY`, `OPENAI_COMPAT_MODEL`, `OPENAI_COMPAT_BASE_URL` | Any OpenAI-compatible API |
+| Provider | `OPENREVIEW_PROVIDER` | Required env vars |
+|---|---|---|
+| OpenRouter | `openrouter` | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` |
+| Anthropic | `anthropic` | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` |
+| OpenAI | `openai` | `OPENAI_API_KEY`, `OPENAI_MODEL` |
+| Gemini | `gemini` | `GEMINI_API_KEY`, `GEMINI_MODEL` |
+| Ollama | `ollama` | `OLLAMA_MODEL` |
+| LM Studio | `lm-studio` | `LM_STUDIO_MODEL` |
+| llama.cpp | `llamacpp` | `LLAMACPP_MODEL` |
+| AWS Bedrock | `bedrock` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `BEDROCK_MODEL` |
+| Vertex AI | `vertex` | `VERTEX_PROJECT`, `VERTEX_MODEL` |
+| GitHub Copilot | `copilot` | `GITHUB_TOKEN` |
+| OpenAI-compatible | `openai-compatible` | `OPENAI_COMPAT_BASE_URL`, `OPENAI_COMPAT_API_KEY`, `OPENAI_COMPAT_MODEL` |
+
+See [docs/PROVIDERS.md](docs/PROVIDERS.md) for setup details and model recommendations.
+
+---
+
+## Local CLI reference
+
+```
+openrev review [options]
+
+Diff targets (pick one):
+  --staged          Staged changes (git diff --cached)
+  --worktree        Unstaged tracked changes (git diff)
+  --committed       Committed changes relative to --base
+  --all             All tracked changes relative to --base
+
+Options:
+  --base <ref>      Base ref for --committed / --all  [default: HEAD]
+  --format <mode>   text | json | agent               [default: text]
+  --severity <s>    Min severity: critical|high|medium|low|nit
+  --fail-on <s>     Exit 1 when findings at or above severity
+  --quiet, -q       Suppress non-essential output
+  --verbose         Show provider, model, file count, token estimate
+  --no-color        Disable ANSI color
+
+Other commands:
+  openrev serve                    Start the GitHub App server
+  openrev inspect config           Dump resolved configuration
+  openrev inspect memory --cwd .   Show loaded repo memory context
+  openrev inspect runs             List recent review runs
+  openrev completion <shell>       Shell completion (bash/zsh/fish)
+```
 
 ---
 
@@ -222,112 +321,20 @@ Post a comment on any PR to trigger:
 |---|---|
 | `GET /admin` | Dashboard — recent reviews, repo list |
 | `GET /healthz` | Liveness probe |
-| `GET /readyz` | Readiness probe (checks DB) |
-| `GET /configz` | Resolved config dump (redacts secrets) |
+| `GET /readyz` | Readiness probe (checks DB connection) |
+| `GET /configz` | Resolved config dump (secrets redacted) |
+
+Structured JSON logs via `observability/logger.ts` (level configurable via `LOG_LEVEL`).
 
 ---
 
-## Tests
+## Running tests
 
 ```bash
-npm test                # full suite (Vitest)
-npm run test:s01        # scenario 01
-npm run verify:m002     # milestone 002 verification
-npm run verify:m003     # milestone 003 verification
-npm run verify:m004     # milestone 004 verification
+npm test                   # full suite (47 test files, 363 tests)
+npm run test:watch         # watch mode
+npm run typecheck          # type check only (no emit)
 ```
-
----
-
-## Local CLI reference
-
-```bash
-npm run openrev -- review [options]
-
-npm run openrev -- serve
-npm run openrev -- inspect config
-npm run openrev -- inspect memory --cwd <repo> --target worktree
-npm run openrev -- inspect runs
-
-Options:
-  --staged          Review staged changes (git diff --cached)
-  --worktree        Review unstaged tracked changes (git diff)
-  --committed       Review committed changes relative to --base <ref>
-  --all             Review all tracked changes relative to --base <ref>
-  --base <ref>      Base ref for --committed or --all
-  --format <mode>   Output mode: text, json, or agent
-  --quiet, -q       Suppress non-essential output
-  --verbose         Show provider, model, file count, token estimate
-  --no-color        Disable colored output
-
-Commands:
-  openrev completion <shell>   Generate shell completion scripts (bash, zsh, fish)
-
-Examples:
-  npm run openrev -- review --staged
-  npm run openrev -- review --committed --base main
-  npm run openrev -- review --all --base origin/main --format json
-  npm run openrev -- review --worktree --format agent
-  npm run openrev -- review --staged --verbose
-  npm run openrev -- completion bash >> ~/.bashrc
-```
-
-Output is printed to stdout. No GitHub credentials required.
-
----
-
-## Architecture
-
-<details>
-<summary>Component overview (click to expand)</summary>
-
-```
-openreview/
-├── src/
-│   ├── cli/              # Command CLI entrypoint + git diff helpers
-│   ├── config/           # Env + repo config loading (Zod schemas)
-│   ├── github/           # GitHub App integration
-│   │   ├── webhook-handler.ts   # Incoming event handler + signature verification
-│   │   ├── publisher.ts         # Check runs, inline comments, sticky summary
-│   │   └── command-handler.ts   # /openreview command parser
-│   ├── http/             # Fastify server + admin dashboard routes
-│   ├── jobs/             # Review runner orchestration
-│   ├── observability/    # Structured logger
-│   ├── review/           # Core AI review logic
-│   │   ├── review-engine.ts        # Validates, prompts, normalises
-│   │   ├── prompt.ts               # Prompt construction
-│   │   ├── review-memory.ts        # Repo context loader
-│   │   ├── openrouter-provider.ts
-│   │   ├── anthropic-provider.ts
-│   │   └── openai-compatible-provider.ts
-│   └── storage/          # SQLite store (deduplication, job records)
-├── tests/                # Unit + integration tests (Vitest)
-├── docs/uat/             # 15 UAT scenario documents
-├── Dockerfile            # Multi-stage build
-├── docker-compose.yml
-└── .env.example
-```
-
-</details>
-
-<details>
-<summary>Review pipeline sequence (click to expand)</summary>
-
-```
-Webhook → verify HMAC-SHA256 signature
-       → deduplicate delivery ID (SQLite)
-       → create Check Run (status: in_progress)
-       → fetch diff from GitHub API
-       → apply include/exclude from .openreview.yml
-       → inject repo context (README, package.json, tsconfig, docs/architecture.md)
-       → call LLM provider
-       → parse structured findings (outcome / summary / findings[])
-       → post inline PR comments (file + line)
-       → upsert sticky summary comment
-       → update Check Run (conclusion: success | neutral | failure)
-```
-
-</details>
 
 ---
 
@@ -337,10 +344,10 @@ Webhook → verify HMAC-SHA256 signature
 
 ```bash
 docker compose up -d
-docker compose logs -f   # follow logs
+docker compose logs -f
 ```
 
-Mounts `./data` for SQLite persistence. Add a reverse proxy (Caddy/nginx) for TLS in production.
+Mounts `./data` for SQLite persistence. Put Caddy or nginx in front for TLS.
 
 ### Manual
 
@@ -349,50 +356,54 @@ npm run build
 npm start
 ```
 
-Requires Node.js >= 20, a writable path for `DATABASE_PATH`, and a public HTTPS URL for webhooks.
+Requires Node >= 20, a writable `DATABASE_PATH`, and a public HTTPS URL for webhooks.
 
 ---
 
-## Catch / Known limits
+## Known limits
 
-- **No streaming** — LLM responses are awaited in full before posting. Large diffs on slow models will hold the Check Run open longer.
-- **Rate limits** — Each PR review is one LLM call. High-traffic repos on free-tier providers will hit rate limits.
-- **Private LLMs** — `openai-compatible` works with local models (Ollama) but quality degrades significantly below GPT-4 class.
-- **No per-package config** — Path filtering via `.openreview.yml` works, but there's no per-package config inheritance in monorepos.
-- **No re-review on force-push to same SHA** — Only `synchronize` events (new commits) trigger reviews.
+- **No streaming** — responses are awaited in full. Large diffs on slow models hold the Check Run open longer.
+- **Rate limits** — one LLM call per PR review. High-traffic repos on free-tier providers will hit limits.
+- **Local model quality** — `openai-compatible` works with local models but quality degrades below GPT-4 class.
+- **No monorepo per-package config** — path filtering via `.openreview.yml` works, but no per-package inheritance.
+- **Force-push dedup** — reviews are deduplicated by `(repo, PR, headSHA)`. Force-pushing to the same SHA does not re-trigger.
 
 ---
 
-## Privacy & Data
+## Privacy
 
-- OpenReview sends git diffs to your configured LLM provider
-- For fully offline review, use Ollama, LM Studio, or llama.cpp
-- No telemetry or analytics are collected
-- See [PRIVACY.md](PRIVACY.md) for full details
+- Git diffs are sent to your configured LLM provider and nowhere else.
+- For fully offline use: Ollama, LM Studio, or llama.cpp.
+- No telemetry, no analytics.
+- See [PRIVACY.md](PRIVACY.md) for full details.
 
 ---
 
 ## Contributing
 
-We welcome contributions! Please read the following before submitting a PR:
-
-- [CONTRIBUTING.md](CONTRIBUTING.md) — development setup, guidelines, and workflow
+- [CONTRIBUTING.md](CONTRIBUTING.md) — dev setup and workflow
 - [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — community standards
-- [SECURITY.md](SECURITY.md) — reporting security vulnerabilities
+- [SECURITY.md](SECURITY.md) — reporting vulnerabilities
 
 ```bash
 git clone https://github.com/hxrshxz/OpenReview
-npm install
-npm run dev      # starts server with hot reload
-npm test         # run test suite before submitting PR
+npm install && npm run dev
+npm test     # must pass before submitting PR
 ```
 
-PRs welcome. Check [open issues](https://github.com/hxrshxz/OpenReview/issues) for good first tasks.
+---
+
+## Further reading
+
+| Doc | Contents |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Full system diagram, module map, storage schema, design decisions |
+| [docs/PIPELINE.md](docs/PIPELINE.md) | Stage-by-stage pipeline walkthrough with thresholds and algorithms |
+| [docs/PROVIDERS.md](docs/PROVIDERS.md) | LLM provider setup, model recommendations, local providers |
+| [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | All env vars and `.openreview.yml` fields |
 
 ---
 
 ## License
 
 MIT — see [LICENSE](LICENSE).
-
-See [CHANGELOG.md](CHANGELOG.md) for release history.
