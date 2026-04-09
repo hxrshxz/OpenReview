@@ -1,12 +1,16 @@
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
+import { createHash } from 'node:crypto';
 
 import type { Env } from '../config/env.js';
 import { createInlineFindingPublisher } from './inline-publisher.js';
+import { mapFindingToDiff } from './diff-mapper.js';
 import { severityBadge } from './formatting.js';
 import { splitRepository, normalizePrivateKey } from './utils.js';
 import { severityRank } from '../review/review-engine.js';
 import type { ReviewResult } from '../review/review-engine.js';
+import type { PublicationBudgetPlan } from '../review/publication-budget.js';
+import type { PipelineDiagnostics, ReviewFinding } from '../review/contracts.js';
 import type {
   ReviewPublicationRecord,
   ReviewRunRecord,
@@ -122,7 +126,16 @@ export interface CreateGitHubPublisherClientFactoryOptions {
 
 export interface GitHubPublisher {
   publishReviewStarted(reviewRunId: string): Promise<ReviewPublicationRecord>;
-  publishReviewRun(reviewRunId: string): Promise<ReviewPublicationRecord>;
+  publishReviewRun(
+    reviewRunId: string,
+    pipelineContext?: PublishPipelineContext,
+  ): Promise<ReviewPublicationRecord>;
+}
+
+/** Optional pipeline-internal context passed to the publisher for overflow summaries. */
+export interface PublishPipelineContext {
+  readonly budgetPlan?: PublicationBudgetPlan;
+  readonly pipelineDiagnostics?: PipelineDiagnostics;
 }
 
 export interface CreateGitHubPublisherOptions {
@@ -208,7 +221,7 @@ export function createGitHubPublisher(options: CreateGitHubPublisherOptions): Gi
       });
     },
 
-    async publishReviewRun(reviewRunId) {
+    async publishReviewRun(reviewRunId, pipelineContext) {
       const run = requireRun(options.store, reviewRunId);
       const result = run.reviewResult ?? createMissingResultFallback(run);
       const client = options.clientFactory.createInstallationClient(run.installationId);
@@ -253,6 +266,7 @@ export function createGitHubPublisher(options: CreateGitHubPublisherOptions): Gi
               reviewRequest: run.reviewRequest,
               reviewResult: result,
               ...(maxComments ? { maxComments } : {}),
+              ...(pipelineContext?.budgetPlan ? { budgetPlan: pipelineContext.budgetPlan } : {}),
             })
           : null;
       const publicationState = determinePublicationState(
@@ -263,12 +277,14 @@ export function createGitHubPublisher(options: CreateGitHubPublisherOptions): Gi
         result,
         publicationState.status,
         inlinePublication?.diagnostics?.message,
+        pipelineContext,
       );
       const summaryBody = createSummaryComment(
         run,
         result,
         publicationState.status,
         inlinePublication?.diagnostics?.message,
+        pipelineContext,
       );
 
       let checkRunId: string;
@@ -329,6 +345,10 @@ export function createGitHubPublisher(options: CreateGitHubPublisherOptions): Gi
               })
             ).id
           : await upsertStickyComment(client, run, summaryBody);
+
+      // Persist exemplar records for published findings (Task 8)
+      persistPublicationExemplars(options.store, run, result);
+      persistPublicationProjections(options.store, run, result, inlinePublication, pipelineContext);
 
       return options.store.upsertReviewPublication({
         reviewRunId,
@@ -597,6 +617,7 @@ function createCompletedOutput(
   result: ReviewResult,
   status: 'success' | 'partial' | 'failed',
   inlineDiagnosticsMessage?: string,
+  pipelineContext?: PublishPipelineContext,
 ): { title: string; summary: string; text: string } {
   const titles: Record<string, string> = {
     success: 'OpenReview — Review Complete',
@@ -606,22 +627,35 @@ function createCompletedOutput(
 
   return {
     title: titles[status] ?? 'OpenReview',
-    summary: createCheckRunSummary(result),
+    summary: createCheckRunSummary(result, pipelineContext),
     text: truncateToLimit(
-      renderFindingsAndDiagnostics(result, inlineDiagnosticsMessage),
+      renderFindingsAndDiagnostics(result, inlineDiagnosticsMessage, pipelineContext),
       MAX_COMMENT_BODY_LENGTH,
     ),
   };
 }
 
-function createCheckRunSummary(result: ReviewResult): string {
+function createCheckRunSummary(
+  result: ReviewResult,
+  pipelineContext?: PublishPipelineContext,
+): string {
   const sections = [result.summary];
 
   if (result.findings.length === 0) {
     return truncateSummarySections(sections);
   }
 
-  const baseSections = [result.summary, '', 'Findings:'];
+  // When a budget plan is present, show a descriptive header
+  const budgetPlan = pipelineContext?.budgetPlan;
+  if (budgetPlan && budgetPlan.overflow.length > 0) {
+    const totalFound = budgetPlan.selected.length + budgetPlan.overflow.length;
+    sections.push(
+      '',
+      `OpenReview found ${totalFound} issues. Showing top ${budgetPlan.selected.length} by severity/confidence. See overflow for ${budgetPlan.overflow.length} more.`,
+    );
+  }
+
+  const baseSections = [...sections, '', 'Findings:'];
   const findingLines: string[] = [];
 
   const sortedFindings = [...result.findings].sort(
@@ -683,6 +717,7 @@ function createSummaryComment(
   result: ReviewResult,
   status: 'success' | 'partial' | 'failed',
   inlineDiagnosticsMessage?: string,
+  pipelineContext?: PublishPipelineContext,
 ): string {
   const alertTypes: Record<string, string> = {
     success: 'NOTE',
@@ -712,6 +747,22 @@ function createSummaryComment(
 
   const findingsSection = renderFindingsSection(result);
   sections.push('', '---', '', findingsSection);
+
+  // ── Overflow summary ─────────────────────────
+  const budgetPlan = pipelineContext?.budgetPlan;
+  if (budgetPlan && budgetPlan.overflow.length > 0) {
+    const totalFound = budgetPlan.selected.length + budgetPlan.overflow.length;
+    sections.push(
+      '',
+      '---',
+      '',
+      '### Overflow',
+      '',
+      `OpenReview found ${totalFound} issues. Showing top ${budgetPlan.selected.length} by severity/confidence. See overflow for ${budgetPlan.overflow.length} more.`,
+      '',
+      budgetPlan.overflowSummary,
+    );
+  }
 
   const diagnosticsSection = renderDiagnosticsSection(result, inlineDiagnosticsMessage, run);
   if (diagnosticsSection) {
@@ -854,8 +905,16 @@ function renderDiagnosticsSection(
 function renderFindingsAndDiagnostics(
   result: ReviewResult,
   inlineDiagnosticsMessage?: string,
+  pipelineContext?: PublishPipelineContext,
 ): string {
   const parts = [renderFindingsSection(result)];
+
+  // Include overflow diagnostics in check run output
+  const budgetPlan = pipelineContext?.budgetPlan;
+  if (budgetPlan && budgetPlan.overflow.length > 0) {
+    parts.push('', '### Overflow', '', budgetPlan.overflowSummary);
+  }
+
   const diag = renderDiagnosticsSection(result, inlineDiagnosticsMessage);
   if (diag) {
     parts.push('', diag);
@@ -934,4 +993,192 @@ async function withPublisherRetry<T>(fn: () => Promise<T>): Promise<T> {
   }
 
   throw lastError;
+}
+
+// ---------------------------------------------------------------------------
+// Exemplar persistence from publication outcomes (Task 8)
+// ---------------------------------------------------------------------------
+
+/**
+ * Compute a short hash of a finding's body for exemplar dedup.
+ */
+function hashFindingBody(body: string): string {
+  return createHash('sha256').update(body).digest('hex').slice(0, 16);
+}
+
+/**
+ * Generate a fingerprint for a finding based on path + severity + title.
+ * This matches the legacy fingerprint format used by findingFingerprint.ts.
+ */
+function computeFindingFingerprint(finding: ReviewFinding): string {
+  const normalized = [
+    finding.path.toLowerCase(),
+    finding.severity,
+    finding.title.toLowerCase().replace(/\s+/g, ' ').trim(),
+  ].join('::');
+  return createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+}
+
+/**
+ * Persist exemplar records for all published findings.
+ * Called after successful publication. Idempotent by fingerprint + run_id.
+ */
+function persistPublicationExemplars(
+  store: ReviewStateStore,
+  run: ReviewRunRecord,
+  result: ReviewResult,
+): void {
+  if (result.findings.length === 0) return;
+
+  for (const finding of result.findings) {
+    const fingerprint = computeFindingFingerprint(finding);
+
+    try {
+      store.upsertExemplar({
+        repoId: run.repository,
+        findingFingerprint: fingerprint,
+        reviewRunId: run.id,
+        outcome: 'published',
+        severity: finding.severity,
+        category: finding.title,
+        title: finding.title,
+        path: finding.path,
+        line: finding.line,
+        bodyHash: hashFindingBody(finding.body),
+      });
+    } catch {
+      // Exemplar persistence is non-critical — don't break publication
+    }
+  }
+}
+
+function persistPublicationProjections(
+  store: ReviewStateStore,
+  run: ReviewRunRecord,
+  result: ReviewResult,
+  inlinePublication: {
+    inlineComments: Array<{ commentId: string; path: string; line: number }>;
+    failedComments: Array<{ path: string; line: number; title: string; error: string }>;
+  } | null,
+  pipelineContext?: PublishPipelineContext,
+): void {
+  if (!run.reviewRequest || !inlinePublication || inlinePublication.inlineComments.length === 0) {
+    return;
+  }
+
+  const observations = store.getObservationsByRun(run.id);
+  if (observations.length === 0) {
+    return;
+  }
+
+  const trackedFindingIdsByFingerprint = new Map<string, string[]>();
+  for (const observation of observations) {
+    if (!observation.fingerprint) {
+      continue;
+    }
+
+    const trackedFindingIds = trackedFindingIdsByFingerprint.get(observation.fingerprint) ?? [];
+    trackedFindingIds.push(observation.trackedFindingId);
+    trackedFindingIdsByFingerprint.set(observation.fingerprint, trackedFindingIds);
+  }
+
+  const matchedInlineComments = matchInlineCommentsToFindings(
+    run.reviewRequest,
+    result,
+    inlinePublication,
+    pipelineContext,
+  );
+
+  for (const matchedComment of matchedInlineComments) {
+    const trackedFindingId = trackedFindingIdsByFingerprint
+      .get(matchedComment.fingerprint)
+      ?.shift();
+    if (!trackedFindingId) {
+      continue;
+    }
+
+    try {
+      const activeProjection = store.getActiveProjection(trackedFindingId);
+      if (activeProjection) {
+        if (
+          activeProjection.reviewRunId === run.id &&
+          activeProjection.commentId === matchedComment.commentId &&
+          activeProjection.commentType === 'inline'
+        ) {
+          continue;
+        }
+
+        store.supersedeProjection(activeProjection.id);
+      }
+
+      store.insertProjection({
+        trackedFindingId,
+        reviewRunId: run.id,
+        commentId: matchedComment.commentId,
+        commentType: 'inline',
+        projectionKey: `inline:${matchedComment.fingerprint}:${matchedComment.commentId}`,
+      });
+    } catch {
+      // Projection persistence is non-critical — don't break publication
+    }
+  }
+}
+
+function matchInlineCommentsToFindings(
+  reviewRequest: NonNullable<ReviewRunRecord['reviewRequest']>,
+  result: ReviewResult,
+  inlinePublication: {
+    inlineComments: Array<{ commentId: string; path: string; line: number }>;
+    failedComments: Array<{ path: string; line: number; title: string; error: string }>;
+  },
+  pipelineContext?: PublishPipelineContext,
+): Array<{ commentId: string; fingerprint: string }> {
+  const failedCommentKeys = new Set(
+    inlinePublication.failedComments.map((comment) =>
+      createInlineCommentMatchKey(comment.path, comment.line, comment.title),
+    ),
+  );
+  const publishedFindings = selectPublishedInlineFindings(
+    result,
+    reviewRequest,
+    pipelineContext,
+  ).filter(
+    ({ finding, mappedLine }) =>
+      !failedCommentKeys.has(createInlineCommentMatchKey(finding.path, mappedLine, finding.title)),
+  );
+
+  return publishedFindings
+    .slice(0, inlinePublication.inlineComments.length)
+    .map(({ finding }, index) => ({
+      commentId: inlinePublication.inlineComments[index]!.commentId,
+      fingerprint: computeFindingFingerprint(finding),
+    }));
+}
+
+function selectPublishedInlineFindings(
+  result: ReviewResult,
+  reviewRequest: NonNullable<ReviewRunRecord['reviewRequest']>,
+  pipelineContext?: PublishPipelineContext,
+): Array<{ finding: ReviewFinding; mappedLine: number }> {
+  const findingsSource = pipelineContext?.budgetPlan
+    ? pipelineContext.budgetPlan.selected
+    : result.findings;
+  const sortedFindings = [...findingsSource].sort(
+    (a, b) => severityRank[a.severity] - severityRank[b.severity],
+  );
+  const maxComments = reviewRequest.reviewPolicy?.limits?.maxComments;
+  const budgetedFindings = maxComments ? sortedFindings.slice(0, maxComments) : sortedFindings;
+
+  return budgetedFindings.flatMap((finding) => {
+    const mapped = mapFindingToDiff(reviewRequest, finding);
+    if (!mapped) {
+      return [];
+    }
+
+    return [{ finding, mappedLine: mapped.line }];
+  });
+}
+
+function createInlineCommentMatchKey(path: string, line: number, title: string): string {
+  return [path, String(line), title].join(':');
 }

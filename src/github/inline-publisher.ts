@@ -2,6 +2,7 @@ import { mapFindingToDiff } from './diff-mapper.js';
 import { severityBadge } from './formatting.js';
 import { severityRank } from '../review/review-engine.js';
 import type { ReviewRequest, ReviewResult } from '../review/review-engine.js';
+import type { PublicationBudgetPlan } from '../review/publication-budget.js';
 
 export interface GitHubInlinePublisherClient {
   createReviewComment(input: {
@@ -22,6 +23,8 @@ export interface InlineFindingPublicationInput {
   readonly reviewRequest: ReviewRequest;
   readonly reviewResult: ReviewResult;
   readonly maxComments?: number;
+  /** When provided, only `budgetPlan.selected` findings are published. */
+  readonly budgetPlan?: PublicationBudgetPlan;
 }
 
 export interface InlineFindingPublisher {
@@ -44,9 +47,18 @@ export function createInlineFindingPublisher(options: {
     async publish(input) {
       const inlineComments: Array<{ commentId: string; path: string; line: number }> = [];
       const unmappedFindings: Array<{ path: string; line: number; title: string }> = [];
-      const failedComments: Array<{ path: string; line: number; title: string; error: string }> = [];
+      const failedComments: Array<{ path: string; line: number; title: string; error: string }> =
+        [];
 
-      const sorted = [...input.reviewResult.findings].sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
+      // When a budget plan is present, publish only the selected findings.
+      // Otherwise fall back to the full findings list (backward compat).
+      const findingsSource = input.budgetPlan
+        ? input.budgetPlan.selected
+        : input.reviewResult.findings;
+
+      const sorted = [...findingsSource].sort(
+        (a, b) => severityRank[a.severity] - severityRank[b.severity],
+      );
       const budgeted = input.maxComments ? sorted.slice(0, input.maxComments) : sorted;
 
       // Map findings to diff positions, collecting unmapped ones upfront
@@ -84,7 +96,12 @@ export function createInlineFindingPublisher(options: {
               side: diffPosition.side,
               body: renderInlineFindingBody(finding),
             });
-            return { finding, commentId: comment.id, path: diffPosition.path, line: diffPosition.line };
+            return {
+              finding,
+              commentId: comment.id,
+              path: diffPosition.path,
+              line: diffPosition.line,
+            };
           }),
         );
 
@@ -112,7 +129,9 @@ export function createInlineFindingPublisher(options: {
       if (hasDegradation) {
         const messages: string[] = [];
         if (unmappedFindings.length > 0) {
-          messages.push(`${unmappedFindings.length} finding(s) could not be mapped to the current pull request diff`);
+          messages.push(
+            `${unmappedFindings.length} finding(s) could not be mapped to the current pull request diff`,
+          );
         }
         if (failedComments.length > 0) {
           messages.push(`${failedComments.length} inline comment(s) failed to publish`);
@@ -124,7 +143,8 @@ export function createInlineFindingPublisher(options: {
           unmappedFindings,
           failedComments,
           diagnostics: {
-            errorCode: failedComments.length > 0 ? 'INLINE_COMMENT_FAILED' : 'INLINE_FINDING_UNMAPPED',
+            errorCode:
+              failedComments.length > 0 ? 'INLINE_COMMENT_FAILED' : 'INLINE_FINDING_UNMAPPED',
             message: messages.join('. ') + '.',
           },
         };
@@ -162,7 +182,10 @@ function renderInlineFindingBody(finding: ReviewResult['findings'][number]): str
   }
 
   if (finding.confidence === 'high' && finding.suggestion) {
-    const longestRun = (finding.suggestion.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0);
+    const longestRun = (finding.suggestion.match(/`+/g) ?? []).reduce(
+      (max, run) => Math.max(max, run.length),
+      0,
+    );
     const fence = '`'.repeat(Math.max(3, longestRun + 1));
     lines.push('', `${fence}suggestion`, finding.suggestion, fence);
   }

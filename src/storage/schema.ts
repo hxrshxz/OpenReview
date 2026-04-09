@@ -97,6 +97,173 @@ export function initializeDatabase(db: Database.Database): void {
 
     CREATE INDEX IF NOT EXISTS repo_gotchas_repo_idx
       ON repo_gotchas (installation_id, repo, expires_at);
+
+    CREATE TABLE IF NOT EXISTS repo_memory_embeddings (
+      repository TEXT NOT NULL,
+      head_sha TEXT NOT NULL,
+      source_path TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      embedding_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (repository, head_sha, source_path)
+    );
+
+    CREATE INDEX IF NOT EXISTS repo_memory_embeddings_updated_idx
+      ON repo_memory_embeddings (repository, head_sha, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS repo_file_cochange (
+      repository TEXT NOT NULL,
+      source_path TEXT NOT NULL,
+      target_path TEXT NOT NULL,
+      score INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (repository, source_path, target_path)
+    );
+
+    CREATE INDEX IF NOT EXISTS repo_file_cochange_lookup_idx
+      ON repo_file_cochange (repository, source_path, score DESC, target_path ASC);
+
+    CREATE TABLE IF NOT EXISTS review_learning_memories (
+      id TEXT PRIMARY KEY,
+      repo_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      lifecycle_state TEXT NOT NULL DEFAULT 'provisional',
+      evidence_strength TEXT NOT NULL DEFAULT 'weak',
+      content TEXT NOT NULL,
+      scope TEXT NOT NULL DEFAULT 'repo',
+      evidence_counts_json TEXT NOT NULL DEFAULT '{"strong":0,"medium":0,"weak":0}',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      expires_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS review_learning_memories_repo_idx
+      ON review_learning_memories (repo_id, lifecycle_state);
+
+    CREATE TABLE IF NOT EXISTS review_suppressions (
+      id TEXT PRIMARY KEY,
+      repo_id TEXT NOT NULL,
+      memory_id TEXT,
+      reason TEXT NOT NULL,
+      actor TEXT NOT NULL DEFAULT 'system',
+      scope TEXT NOT NULL DEFAULT 'finding',
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at TEXT NOT NULL,
+      expires_at TEXT,
+      FOREIGN KEY (memory_id) REFERENCES review_learning_memories (id)
+    );
+
+    CREATE INDEX IF NOT EXISTS review_suppressions_repo_idx
+      ON review_suppressions (repo_id, status);
+
+    CREATE TABLE IF NOT EXISTS review_memory_exemplars (
+      id TEXT PRIMARY KEY,
+      repo_id TEXT NOT NULL,
+      memory_id TEXT,
+      finding_fingerprint TEXT,
+      outcome TEXT NOT NULL,
+      review_run_id TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (memory_id) REFERENCES review_learning_memories (id)
+    );
+
+    CREATE INDEX IF NOT EXISTS review_memory_exemplars_repo_idx
+      ON review_memory_exemplars (repo_id);
+
+    CREATE TABLE IF NOT EXISTS security_finding_states (
+      id TEXT PRIMARY KEY,
+      repo_id TEXT NOT NULL,
+      finding_type TEXT NOT NULL,
+      finding_fingerprint TEXT NOT NULL,
+      suppression_state TEXT NOT NULL DEFAULT 'active',
+      reason TEXT NOT NULL DEFAULT '',
+      actor TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      expires_at TEXT
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS security_finding_states_upsert_idx
+      ON security_finding_states (repo_id, finding_type, finding_fingerprint);
+
+    CREATE INDEX IF NOT EXISTS security_finding_states_repo_type_idx
+      ON security_finding_states (repo_id, finding_type, suppression_state);
+
+    CREATE TABLE IF NOT EXISTS tracked_findings (
+      id TEXT PRIMARY KEY,
+      repo_id TEXT NOT NULL,
+      identity_composite TEXT NOT NULL,
+      first_seen_run_id TEXT NOT NULL,
+      last_seen_run_id TEXT NOT NULL,
+      current_state TEXT NOT NULL DEFAULT 'active',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS tracked_findings_repo_composite_idx
+      ON tracked_findings (repo_id, identity_composite);
+
+    CREATE INDEX IF NOT EXISTS tracked_findings_repo_state_idx
+      ON tracked_findings (repo_id, current_state);
+
+    CREATE TABLE IF NOT EXISTS finding_observations (
+      id TEXT PRIMARY KEY,
+      tracked_finding_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      fingerprint TEXT,
+      identity_json TEXT,
+      outcome TEXT NOT NULL DEFAULT 'published',
+      observed_at TEXT NOT NULL,
+      FOREIGN KEY (tracked_finding_id) REFERENCES tracked_findings (id),
+      FOREIGN KEY (run_id) REFERENCES review_runs (id)
+    );
+
+    CREATE INDEX IF NOT EXISTS finding_observations_run_idx
+      ON finding_observations (run_id);
+
+    CREATE INDEX IF NOT EXISTS finding_observations_tracked_idx
+      ON finding_observations (tracked_finding_id, observed_at DESC);
+
+    CREATE TABLE IF NOT EXISTS review_work_units (
+      id TEXT PRIMARY KEY,
+      repo_id TEXT NOT NULL,
+      pr_number INTEGER NOT NULL,
+      trigger_source TEXT NOT NULL DEFAULT 'automatic',
+      work_unit_key TEXT NOT NULL UNIQUE,
+      run_id TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS review_work_units_key_idx
+      ON review_work_units (work_unit_key);
+
+    CREATE INDEX IF NOT EXISTS review_work_units_repo_pr_idx
+      ON review_work_units (repo_id, pr_number, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS publication_projections (
+      id TEXT PRIMARY KEY,
+      tracked_finding_id TEXT NOT NULL,
+      review_run_id TEXT NOT NULL,
+      comment_id TEXT,
+      comment_type TEXT NOT NULL DEFAULT 'summary',
+      projection_key TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (tracked_finding_id) REFERENCES tracked_findings (id),
+      FOREIGN KEY (review_run_id) REFERENCES review_runs (id)
+    );
+
+    CREATE INDEX IF NOT EXISTS publication_projections_finding_idx
+      ON publication_projections (tracked_finding_id, status);
+
+    CREATE INDEX IF NOT EXISTS publication_projections_run_idx
+      ON publication_projections (review_run_id);
+
+    CREATE INDEX IF NOT EXISTS publication_projections_key_idx
+      ON publication_projections (projection_key);
   `);
 
   ensureWebhookDeliveriesHeadShaNullable(db);
@@ -110,6 +277,28 @@ export function initializeDatabase(db: Database.Database): void {
   ensureColumn(db, 'repo_gotchas', 'confidence', 'REAL NOT NULL DEFAULT 1.0');
   ensureColumn(db, 'repo_gotchas', 'last_reinforced_at', 'TEXT');
   ensureColumn(db, 'repo_gotchas', 'reinforcement_count', 'INTEGER NOT NULL DEFAULT 1');
+
+  // Task 6: detailed suppression matching columns
+  ensureColumn(db, 'review_suppressions', 'fingerprint', 'TEXT');
+  ensureColumn(db, 'review_suppressions', 'path_pattern', 'TEXT');
+  ensureColumn(db, 'review_suppressions', 'category', 'TEXT');
+  ensureColumn(db, 'review_suppressions', 'title', 'TEXT');
+
+  // Task 8: exemplar enrichment columns for publication provenance
+  ensureColumn(db, 'review_memory_exemplars', 'severity', 'TEXT');
+  ensureColumn(db, 'review_memory_exemplars', 'category', 'TEXT');
+  ensureColumn(db, 'review_memory_exemplars', 'title', 'TEXT');
+  ensureColumn(db, 'review_memory_exemplars', 'path', 'TEXT');
+  ensureColumn(db, 'review_memory_exemplars', 'line', 'INTEGER');
+  ensureColumn(db, 'review_memory_exemplars', 'body_hash', 'TEXT');
+  ensureColumn(db, 'review_memory_exemplars', 'feedback_actor', 'TEXT');
+  ensureColumn(db, 'review_memory_exemplars', 'updated_at', 'TEXT');
+
+  // Dedup Task 4: incremental review provenance columns on review_runs
+  ensureColumn(db, 'review_runs', 'base_head_sha', 'TEXT');
+  ensureColumn(db, 'review_runs', 'diff_mode', 'TEXT');
+  ensureColumn(db, 'review_runs', 'diff_fallback_reason', 'TEXT');
+  ensureColumn(db, 'review_runs', 'work_unit_key', 'TEXT');
 }
 
 export function ensureColumn(

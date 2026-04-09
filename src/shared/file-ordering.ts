@@ -1,3 +1,5 @@
+import type { RepoIndexNode } from '../review/contracts.js';
+
 export interface OrderedFile {
   readonly path: string;
   readonly group: string;
@@ -10,6 +12,64 @@ interface InputFile {
   readonly path: string;
   readonly additions: number;
   readonly deletions: number;
+}
+
+interface RankedRepoIndexNode extends RepoIndexNode {
+  readonly imports?: readonly string[];
+}
+
+export interface RepoFileCoChangeScore {
+  readonly path: string;
+  readonly score: number;
+}
+
+export function rankCodebaseContextNodes(options: {
+  readonly candidates: readonly RepoIndexNode[];
+  readonly changedPaths: readonly string[];
+  readonly coChangeScores?: readonly RepoFileCoChangeScore[] | Record<string, number>;
+}): RepoIndexNode[] {
+  const changedSet = new Set(options.changedPaths);
+  const coChangeMap = Array.isArray(options.coChangeScores)
+    ? new Map(options.coChangeScores.map((entry) => [entry.path, entry.score]))
+    : new Map(Object.entries(options.coChangeScores ?? {}));
+  const changedNodes = new Map<string, RankedRepoIndexNode>();
+
+  for (const candidate of options.candidates) {
+    if (changedSet.has(candidate.path)) {
+      changedNodes.set(candidate.path, candidate as RankedRepoIndexNode);
+    }
+  }
+
+  return (
+    [...options.candidates]
+      .map((candidate, traversalIndex) => {
+        const node = candidate as RankedRepoIndexNode;
+        const isDirectMatch = changedSet.has(node.path);
+        const isParentOrChild = options.changedPaths.some(
+          (changedPath) =>
+            changedPath.startsWith(`${node.path}/`) || node.path.startsWith(`${changedPath}/`),
+        );
+        const importNeighbor = options.changedPaths.some((changedPath) => {
+          const changedNode = changedNodes.get(changedPath);
+          return (
+            changedNode?.imports?.includes(node.path) === true ||
+            node.imports?.includes(changedPath) === true
+          );
+        });
+
+        const score =
+          (isDirectMatch ? 1000 : 0) +
+          (isParentOrChild ? 120 : 0) +
+          (node.type === 'file' ? 40 : 0) +
+          (importNeighbor ? 100 : 0) +
+          (coChangeMap.get(node.path) ?? 0) * 10;
+
+        return { node: candidate, score, traversalIndex };
+      })
+      // Traversal order is only the final tie-breaker so tree walk position does not dominate.
+      .sort((a, b) => b.score - a.score || a.traversalIndex - b.traversalIndex)
+      .map((entry) => entry.node)
+  );
 }
 
 // ── Priority classification ────────────────────────────────────────

@@ -1,4 +1,5 @@
 import type { RepoIndexNode } from '../review/contracts.js';
+import { getDefaultExclusionDecision } from '../shared/file-filters.js';
 
 /* GitHub tree client abstraction */
 
@@ -23,18 +24,26 @@ export interface TreeSummarizer {
 /* Default exclude patterns */
 
 export const DEFAULT_EXCLUDE_PATTERNS: readonly string[] = [
-  'node_modules', '.git', 'dist', 'build', 'vendor', '.next', '.nuxt',
-  'coverage', '__pycache__', '.tox', '.venv', 'venv', 'target',
+  'node_modules',
+  '.git',
+  'dist',
+  'build',
+  'vendor',
+  '.next',
+  '.nuxt',
+  'coverage',
+  '__pycache__',
+  '.tox',
+  '.venv',
+  'venv',
+  'target',
 ];
 
 /* Helpers */
 
 const FILE_BATCH_SIZE = 10;
 
-export function matchesExcludePattern(
-  path: string,
-  patterns: readonly string[],
-): boolean {
+export function matchesExcludePattern(path: string, patterns: readonly string[]): boolean {
   const segments = path.split('/');
   return patterns.some((pattern) => segments.some((seg) => seg === pattern));
 }
@@ -55,7 +64,91 @@ interface MutableNode {
   path: string;
   type: 'directory' | 'file' | 'symbol';
   summary?: string;
+  imports?: string[];
   children?: MutableNode[];
+}
+
+function normalizePath(path: string): string {
+  const parts: string[] = [];
+  for (const segment of path.split('/')) {
+    if (!segment || segment === '.') {
+      continue;
+    }
+    if (segment === '..') {
+      parts.pop();
+      continue;
+    }
+    parts.push(segment);
+  }
+  return parts.join('/');
+}
+
+const IMPORT_CANDIDATE_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'] as const;
+
+function buildImportCandidates(resolved: string, importerExtension?: string): string[] {
+  const candidates = new Set<string>();
+
+  if (/\.[a-z0-9]+$/i.test(resolved)) {
+    candidates.add(resolved);
+  } else {
+    if (importerExtension) {
+      candidates.add(`${resolved}${importerExtension}`);
+    }
+    for (const extension of IMPORT_CANDIDATE_EXTENSIONS) {
+      candidates.add(`${resolved}${extension}`);
+    }
+    for (const extension of IMPORT_CANDIDATE_EXTENSIONS) {
+      candidates.add(`${resolved}/index${extension}`);
+    }
+  }
+
+  return [...candidates];
+}
+
+function resolveImportPath(
+  filePath: string,
+  specifier: string,
+  knownPaths: ReadonlySet<string>,
+): string | null {
+  if (!specifier.startsWith('.')) {
+    return null;
+  }
+
+  const parentPath = filePath.includes('/') ? filePath.slice(0, filePath.lastIndexOf('/')) : '';
+  const resolved = normalizePath(parentPath ? `${parentPath}/${specifier}` : specifier);
+  if (!resolved) {
+    return null;
+  }
+
+  const importerExtension = filePath.match(/\.[a-z0-9]+$/i)?.[0];
+  for (const candidate of buildImportCandidates(resolved, importerExtension)) {
+    if (knownPaths.has(candidate)) {
+      return candidate;
+    }
+  }
+
+  const fallbackCandidates = buildImportCandidates(resolved, importerExtension);
+  return fallbackCandidates[0] ?? null;
+}
+
+function extractImports(
+  filePath: string,
+  content: string,
+  knownPaths: ReadonlySet<string>,
+): string[] {
+  const matches = content.matchAll(
+    /(?:import\s+(?:[^'";]+\s+from\s+)?|export\s+[^'";]+\s+from\s+|import\s*\(|require\s*\()['"]([^'"]+)['"]/g,
+  );
+  const imports = new Set<string>();
+
+  for (const match of matches) {
+    const resolved = resolveImportPath(filePath, match[1] ?? '', knownPaths);
+    if (resolved) {
+      imports.add(resolved);
+    }
+  }
+
+  return [...imports];
 }
 
 function ensureDirectory(dirs: Map<string, MutableNode>, dirPath: string): MutableNode {
@@ -140,10 +233,12 @@ function freezeNode(node: MutableNode): RepoIndexNode {
     path: string;
     type: 'directory' | 'file' | 'symbol';
     summary?: string;
+    imports?: readonly string[];
     children?: RepoIndexNode[];
   } = { path: node.path, type: node.type };
 
   if (node.summary !== undefined) result.summary = node.summary;
+  if (node.imports && node.imports.length > 0) result.imports = node.imports;
   if (node.children && node.children.length > 0) {
     result.children = node.children.map(freezeNode);
   }
@@ -171,17 +266,26 @@ export async function buildRepoTree(options: {
   const filtered = rawEntries.filter(
     (e) =>
       !matchesExcludePattern(e.path, excludePatterns) &&
+      getDefaultExclusionDecision({
+        filePath: e.path,
+        ...(typeof e.size === 'number' ? { fileSizeBytes: e.size } : {}),
+      }).include &&
       (e.type === 'tree' || e.size === undefined || e.size <= maxFileSize),
   );
 
   const blobs = filtered.filter((e) => e.type === 'blob');
   const capped = blobs.length > maxFiles ? filtered.slice(0, maxFiles) : filtered;
   const { root, fileNodes } = buildHierarchy(capped);
+  const knownPaths = new Set(fileNodes.map((node) => node.path));
 
   await processBatches(fileNodes, FILE_BATCH_SIZE, async (fileNode) => {
     const content = await options.client.getFileContent(
-      options.owner, options.repo, fileNode.path, options.sha,
+      options.owner,
+      options.repo,
+      fileNode.path,
+      options.sha,
     );
+    fileNode.imports = extractImports(fileNode.path, content, knownPaths);
     fileNode.summary = await options.summarizer.summarizeFile(fileNode.path, content);
   });
 

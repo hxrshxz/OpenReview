@@ -113,10 +113,12 @@ describe('openrouter provider contracts', () => {
       model: string;
       temperature: number;
       messages: Array<{ role: string; content: string }>;
+      response_format?: unknown;
     };
 
     expect(body.model).toBe(env.OPENROUTER_MODEL);
     expect(body.temperature).toBe(0);
+    expect(body.response_format).toBeUndefined();
     expect(body.messages).toEqual([
       expect.objectContaining({
         role: 'system',
@@ -183,6 +185,69 @@ describe('openrouter provider contracts', () => {
       },
     });
     expect(JSON.stringify(result)).not.toContain(env.OPENROUTER_API_KEY);
+  });
+
+  it('degrades model-authored failure outcomes into malformed provider output', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  outcome: 'failure',
+                  summary: 'The model wants the engine to fail closed.',
+                  findings: [],
+                  diagnostics: {
+                    errorCode: 'PROVIDER_REQUEST_FAILED',
+                    message: 'fabricated failure',
+                  },
+                }),
+              },
+            },
+          ],
+          usage: {
+            total_tokens: 80,
+          },
+        }),
+        {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+          },
+        },
+      ),
+    );
+
+    const env = makeTestEnv();
+    const provider = createOpenRouterProvider({
+      env,
+      fetch: fetchMock,
+      timeoutMs: 500,
+      maxRetries: 0,
+    });
+
+    const result = await provider.review({
+      request: reviewRequest,
+      prompt: buildReviewPrompt(reviewRequest),
+    });
+
+    expect(result).toEqual({
+      outcome: 'neutral',
+      summary: 'OpenReview completed with degraded provider output.',
+      findings: [],
+      diagnostics: {
+        provider: 'openrouter',
+        model: env.OPENROUTER_MODEL,
+        latencyMs: expect.any(Number),
+        usage: {
+          totalTokens: 80,
+        },
+        errorCode: 'PROVIDER_RESPONSE_INVALID',
+        message: 'Provider returned malformed review output',
+        warnings: ['OpenRouter response was not valid ReviewResult JSON'],
+      },
+    });
   });
 
   it('returns a stable config failure when OPENROUTER_API_KEY is missing', async () => {

@@ -1,7 +1,18 @@
 import type { ReviewResult, ReviewMemoryContext } from '../review/review-engine.js';
 import { severityRank } from '../review/review-engine.js';
+import type { PublicationBudgetPlan } from '../review/publication-budget.js';
+import type { PipelineDiagnostics } from '../review/contracts.js';
 import pc from 'picocolors';
-import { severityBadge, outcomeLabel, styledBox, dim, bold, heading, location, SYM } from './ui/theme.js';
+import {
+  severityBadge,
+  outcomeLabel,
+  styledBox,
+  dim,
+  bold,
+  heading,
+  location,
+  SYM,
+} from './ui/theme.js';
 
 type ReviewRenderTarget = {
   mode: 'staged' | 'worktree' | 'committed' | 'all' | 'branch';
@@ -18,6 +29,9 @@ export function renderLocalReviewResult(
     target?: ReviewRenderTarget;
     format?: ReviewOutputFormat;
     filteredCount?: number;
+    budgetPlan?: PublicationBudgetPlan;
+    pipelineDiagnostics?: PipelineDiagnostics;
+    verbose?: boolean;
   } = {},
 ): string {
   if (options.format === 'json') {
@@ -37,7 +51,13 @@ export function renderLocalReviewResult(
 
 function renderTextReviewResult(
   result: ReviewResult,
-  options: { memoryContext?: ReviewMemoryContext; filteredCount?: number },
+  options: {
+    memoryContext?: ReviewMemoryContext;
+    filteredCount?: number;
+    budgetPlan?: PublicationBudgetPlan;
+    pipelineDiagnostics?: PipelineDiagnostics;
+    verbose?: boolean;
+  },
 ): string {
   const lines: string[] = [];
 
@@ -50,6 +70,103 @@ function renderTextReviewResult(
       `Files: ${bold(String(c.fileCount))} | ${pc.green(`+${c.totalAdditions}`)} / ${pc.red(`-${c.totalDeletions}`)} | Concerns: ${bold(String(c.concernCount))}`,
     );
     headerLines.push(dim(c.verdict));
+  }
+  lines.push(styledBox(headerLines.join('\n'), 'OpenReview'));
+  lines.push('');
+
+  // ── Budget header ──────────────────────────────
+  if (options.budgetPlan) {
+    const plan = options.budgetPlan;
+    const overflowCount = plan.overflow.length;
+    if (overflowCount > 0) {
+      lines.push(heading(`Published ${plan.selected.length} findings (${overflowCount} overflow)`));
+    } else {
+      lines.push(heading(`Published ${plan.selected.length} findings`));
+    }
+    lines.push('');
+  }
+
+  // ── Summary ────────────────────────────────────
+  lines.push(result.summary);
+  lines.push('');
+
+  // ── Walkthrough ────────────────────────────────
+  if (result.walkthroughSummary) {
+    lines.push(heading('Walkthrough Summary:'));
+    lines.push(result.walkthroughSummary);
+    lines.push('');
+  }
+
+  // ── Risk summary ───────────────────────────────
+  if (result.riskSummary) {
+    lines.push(heading('Risk Summary:'));
+    lines.push(result.riskSummary);
+    lines.push('');
+  }
+
+  // ── Findings ───────────────────────────────────
+  if (result.findings.length > 0) {
+    const sorted = [...result.findings].sort(
+      (a, b) => severityRank[a.severity] - severityRank[b.severity],
+    );
+    for (const finding of sorted) {
+      const badge = severityBadge(finding.severity);
+      const loc = location(finding.path, finding.line);
+      lines.push(`${badge}  ${loc} ${dim('—')} ${bold(finding.title)}`);
+      lines.push(`  ${finding.body}`);
+      if (finding.reproductionSteps) {
+        lines.push(`  ${dim('Repro:')} ${finding.reproductionSteps}`);
+      }
+      if (finding.owaspCategory) {
+        lines.push(`  ${dim('OWASP:')} ${finding.owaspCategory}`);
+      }
+      if (finding.cweId) {
+        lines.push(`  ${dim('CWE:')} ${finding.cweId}`);
+      }
+      lines.push('');
+    }
+  }
+
+  if (options.filteredCount && options.filteredCount > 0) {
+    lines.push(
+      dim(
+        `${SYM.bullet} ${options.filteredCount} low-confidence or noise findings were filtered. Use --severity nit to see all.`,
+      ),
+    );
+    lines.push('');
+  }
+
+  // ── Overflow section ───────────────────────────
+  if (options.budgetPlan && options.budgetPlan.overflow.length > 0) {
+    lines.push(heading('Overflow'));
+    lines.push(dim(options.budgetPlan.overflowSummary));
+    lines.push('');
+  }
+
+  // ── Pipeline diagnostics (verbose) ─────────────
+  if (options.verbose && options.pipelineDiagnostics) {
+    const diag = options.pipelineDiagnostics;
+    lines.push(dim('Pipeline Diagnostics:'));
+    lines.push(
+      dim(
+        `  verifier: ${diag.verifierOutcomes.supported} supported, ${diag.verifierOutcomes.unsupported} unsupported, ${diag.verifierOutcomes.skipped} skipped, ${diag.verifierOutcomes.error} error`,
+      ),
+    );
+    const sb = diag.suppressionBreakdown;
+    lines.push(
+      dim(
+        `  suppression: blocklist=${sb.blocklist}, qualityFilter=${sb.qualityFilter}, actionability=${sb.actionability_gate}, evidence=${sb.evidence_gate}, reflection=${sb.reflection}, dedup=${sb.dedup}, historical=${sb.historical}`,
+      ),
+    );
+    lines.push(
+      dim(
+        `  budget: total=${diag.publicationBudget.total}, selected=${diag.publicationBudget.selected}, overflow=${diag.publicationBudget.overflow}`,
+      ),
+    );
+    if (diag.overflowSummary) {
+      lines.push(dim(`  overflow: ${diag.overflowSummary}`));
+    }
+    lines.push('');
   }
   lines.push(styledBox(headerLines.join('\n'), 'OpenReview'));
   lines.push('');
@@ -96,7 +213,11 @@ function renderTextReviewResult(
   }
 
   if (options.filteredCount && options.filteredCount > 0) {
-    lines.push(dim(`${SYM.bullet} ${options.filteredCount} low-confidence or noise findings were filtered. Use --severity nit to see all.`));
+    lines.push(
+      dim(
+        `${SYM.bullet} ${options.filteredCount} low-confidence or noise findings were filtered. Use --severity nit to see all.`,
+      ),
+    );
     lines.push('');
   }
 
@@ -107,7 +228,9 @@ function renderTextReviewResult(
       lines.push(dim(`  selection: ${options.memoryContext.diagnostics.selectionStatus}`));
     }
     if (typeof options.memoryContext.diagnostics?.selectedSourceCount === 'number') {
-      lines.push(dim(`  selectedSources: ${options.memoryContext.diagnostics.selectedSourceCount}`));
+      lines.push(
+        dim(`  selectedSources: ${options.memoryContext.diagnostics.selectedSourceCount}`),
+      );
     }
     if (options.memoryContext.diagnostics?.reason) {
       lines.push(dim(`  reason: ${options.memoryContext.diagnostics.reason}`));
@@ -156,9 +279,13 @@ function renderAgentReviewResult(
   if (result.findings.length === 0) {
     lines.push('- none');
   } else {
-    const sorted = [...result.findings].sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
+    const sorted = [...result.findings].sort(
+      (a, b) => severityRank[a.severity] - severityRank[b.severity],
+    );
     for (const finding of sorted) {
-      lines.push(`- [${finding.severity.toUpperCase()}] ${finding.path}:${finding.line} - ${finding.title}`);
+      lines.push(
+        `- [${finding.severity.toUpperCase()}] ${finding.path}:${finding.line} - ${finding.title}`,
+      );
     }
   }
 

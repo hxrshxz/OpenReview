@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import type { ReviewStateStore } from '../storage/store.js';
+
 const RULES_FILE_PATH = '.openreview/rules.md';
 const MAX_RULES_CHARS = 2000;
 
@@ -34,4 +36,17 @@ export function renderRepoRulesSection(rulesContent: string): string {
     '',
     rulesContent,
   ].join('\n');
+}
+
+/**
+ * Collect approved governed memory content to include alongside static repo rules.
+ * Returns an array of content strings from approved memories, or empty array if none.
+ */
+export function getApprovedMemoryRules(store: ReviewStateStore, repoId: string): string[] {
+  try {
+    const approved = store.getApprovedMemories(repoId);
+    return approved.map((m) => m.content);
+  } catch {
+    return [];
+  }
 }

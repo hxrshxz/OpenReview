@@ -234,7 +234,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'looks good to me',
@@ -279,7 +281,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: '/openreview feedback helpful reason the walkthrough made the regression easy to verify',
@@ -324,7 +328,10 @@ describe('github webhook handler slice contract', () => {
       installationClientFactory,
     });
     const feedbackStore = store as ReviewStateStore & {
-      listReviewFeedback: (input: { repository: string; pullRequestNumber: number }) => Array<{ category: string }>;
+      listReviewFeedback: (input: {
+        repository: string;
+        pullRequestNumber: number;
+      }) => Array<{ category: string }>;
     };
 
     const commentPayload = JSON.stringify({
@@ -333,7 +340,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: '/openreview feedback helpful reason the walkthrough made the regression easy to verify',
@@ -358,10 +367,12 @@ describe('github webhook handler slice contract', () => {
       deliveryId: 'delivery-feedback-dedupe-002',
     });
     expect(second).toEqual(first);
-    expect(feedbackStore.listReviewFeedback({
-      repository: 'octo-org/openreview-fixtures',
-      pullRequestNumber: 42,
-    })).toHaveLength(1);
+    expect(
+      feedbackStore.listReviewFeedback({
+        repository: 'octo-org/openreview-fixtures',
+        pullRequestNumber: 42,
+      }),
+    ).toHaveLength(1);
   });
 
   it('does not persist a feedback-only delivery as recorded until the feedback write succeeds, allowing redelivery retry after failure', async () => {
@@ -372,7 +383,8 @@ describe('github webhook handler slice contract', () => {
     const installationClientFactory = {
       createInstallationClient: vi.fn(),
     };
-    const recordFeedbackDelivery = vi.spyOn(store, 'recordFeedbackDelivery')
+    const recordFeedbackDelivery = vi
+      .spyOn(store, 'recordFeedbackDelivery')
       .mockImplementationOnce(() => {
         throw new Error('sqlite feedback insert failed');
       });
@@ -388,7 +400,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: '/openreview feedback helpful reason retry should still work after a write failure',
@@ -447,7 +461,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: '/openreview index',
@@ -483,9 +499,7 @@ describe('github webhook handler slice contract', () => {
       }),
     };
     const treeClient = {
-      getTree: vi.fn().mockResolvedValue([
-        { path: 'src/index.ts', type: 'blob', size: 12 },
-      ]),
+      getTree: vi.fn().mockResolvedValue([{ path: 'src/index.ts', type: 'blob', size: 12 }]),
       getFileContent: vi.fn().mockResolvedValue('export const value = 1;'),
     };
     const treeSummarizer = {
@@ -506,7 +520,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: '/openreview index',
@@ -535,7 +551,11 @@ describe('github webhook handler slice contract', () => {
       );
     });
 
-    expect(treeClient.getTree).toHaveBeenCalledWith('octo-org', 'openreview-fixtures', 'resolved-index-sha-123');
+    expect(treeClient.getTree).toHaveBeenCalledWith(
+      'octo-org',
+      'openreview-fixtures',
+      'resolved-index-sha-123',
+    );
     expect(treeClient.getFileContent).toHaveBeenCalledWith(
       'octo-org',
       'openreview-fixtures',
@@ -562,7 +582,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'I can explain the latest findings in standup',
@@ -602,7 +624,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'Could you summarize this for the team?',
@@ -642,7 +666,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'I think OpenReview should summarize this later',
@@ -682,7 +708,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview already did a security pass, please ignore',
@@ -722,7 +750,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview, security already passed',
@@ -762,7 +792,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview, can you explain why the security review already passed?',
@@ -802,7 +834,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview, would you review how security passed?',
@@ -842,7 +876,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview, the summary above looks right',
@@ -882,7 +918,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview rerun behavior seems flaky',
@@ -922,7 +960,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview, suppression is too aggressive',
@@ -962,7 +1002,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview, can you tell me whether the security review already passed?',
@@ -1002,7 +1044,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview, can you tell me if the summary above looks right?',
@@ -1042,7 +1086,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview, can you explain whether the security review already passed?',
@@ -1082,7 +1128,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview, can you explain to me whether the security review already passed?',
@@ -1122,7 +1170,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: '@openreview, can you review whether security already passed?',
@@ -1162,7 +1212,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview, would you review if security already passed?',
@@ -1202,7 +1254,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview, security review already passed?',
@@ -1242,7 +1296,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview, can you do a security review whether this already passed?',
@@ -1293,7 +1349,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: '@openreview, please rerun the review',
@@ -1321,6 +1379,7 @@ describe('github webhook handler slice contract', () => {
       headSha: 'resolvedsha123',
       triggerSource: 'command',
       interactionIntent: 'rerun',
+      commandId: 'delivery-comment-intent-020',
     });
   });
 
@@ -1353,7 +1412,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview explain the latest findings',
@@ -1381,10 +1442,11 @@ describe('github webhook handler slice contract', () => {
       headSha: 'resolvedsha123',
       triggerSource: 'command',
       interactionIntent: 'explain',
+      commandId: 'delivery-comment-intent-018',
     });
   });
 
-  it('ignores negated freeform phrasing like don\'t rerun', async () => {
+  it("ignores negated freeform phrasing like don't rerun", async () => {
     store = createReviewStateStore({ databasePath: ':memory:' });
     const reviewRunner = {
       schedulePullRequestReview: vi.fn(),
@@ -1402,7 +1464,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: "don't rerun this yet",
@@ -1442,7 +1506,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'can you not rerun this yet?',
@@ -1482,7 +1548,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'could you not summarize this?',
@@ -1522,7 +1590,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'do not review this for security yet',
@@ -1562,7 +1632,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: '/retest',
@@ -1602,7 +1674,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: '/copilot review',
@@ -1653,7 +1727,9 @@ describe('github webhook handler slice contract', () => {
       repository: { full_name: 'octo-org/openreview-fixtures' },
       issue: {
         number: 42,
-        pull_request: { url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42' },
+        pull_request: {
+          url: 'https://api.github.test/repos/octo-org/openreview-fixtures/pulls/42',
+        },
       },
       comment: {
         body: 'OpenReview, please explain the latest findings',
@@ -1681,6 +1757,7 @@ describe('github webhook handler slice contract', () => {
       headSha: 'resolvedsha123',
       triggerSource: 'command',
       interactionIntent: 'explain',
+      commandId: 'delivery-comment-intent-002',
     });
   });
 });

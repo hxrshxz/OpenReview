@@ -8,24 +8,23 @@ import {
   type ReviewResult,
   type ReviewUsage,
 } from './contracts.js';
-import {
-  extractTextContent,
-  stripMarkdownFence,
-  toAnthropicUsage,
-  withDiagnostics,
-  withProviderDefaults,
-} from './provider-helpers.js';
-import { parseReviewResult } from './schema.js';
+import { toAnthropicUsage, withDiagnostics, withProviderDefaults } from './provider-helpers.js';
+import { parseModelReviewResult } from './schema.js';
 import { withRetry, HttpStatusError } from '../shared/retry.js';
 
 const DEFAULT_TIMEOUT_MS = 360_000;
 const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_MAX_TOKENS = 8192;
+const REVIEW_RESULT_TOOL_NAME = 'emit_review_result';
+const REVIEW_RESULT_TOOL_DESCRIPTION =
+  'Return the final review result as structured JSON that matches the ReviewResult contract exactly. Use this tool once after completing the review. Do not emit prose or markdown outside the tool input.';
 
 interface AnthropicResponse {
   readonly content?: ReadonlyArray<{
     readonly type?: string;
     readonly text?: string;
+    readonly name?: string;
+    readonly input?: unknown;
   }>;
   readonly usage?: {
     readonly input_tokens?: number;
@@ -34,12 +33,17 @@ interface AnthropicResponse {
 }
 
 export interface AnthropicProviderOptions {
-  readonly env: Pick<Env, 'ANTHROPIC_API_KEY' | 'ANTHROPIC_MODEL' | 'ANTHROPIC_BASE_URL' | 'ANTHROPIC_VERSION'> | {
-    readonly ANTHROPIC_API_KEY?: string;
-    readonly ANTHROPIC_MODEL?: string;
-    readonly ANTHROPIC_BASE_URL?: string;
-    readonly ANTHROPIC_VERSION?: string;
-  };
+  readonly env:
+    | Pick<
+        Env,
+        'ANTHROPIC_API_KEY' | 'ANTHROPIC_MODEL' | 'ANTHROPIC_BASE_URL' | 'ANTHROPIC_VERSION'
+      >
+    | {
+        readonly ANTHROPIC_API_KEY?: string;
+        readonly ANTHROPIC_MODEL?: string;
+        readonly ANTHROPIC_BASE_URL?: string;
+        readonly ANTHROPIC_VERSION?: string;
+      };
   readonly fetch?: typeof fetch;
   readonly timeoutMs?: number;
   readonly maxRetries?: number;
@@ -107,6 +111,17 @@ class AnthropicReviewProvider implements ReviewProvider {
                 max_tokens: this.maxTokens,
                 temperature: 0,
                 system: prompt.system,
+                tools: [
+                  {
+                    name: REVIEW_RESULT_TOOL_NAME,
+                    description: REVIEW_RESULT_TOOL_DESCRIPTION,
+                    input_schema: prompt.structuredOutput.anthropic,
+                  },
+                ],
+                tool_choice: {
+                  type: 'tool',
+                  name: REVIEW_RESULT_TOOL_NAME,
+                },
                 messages: [
                   {
                     role: 'user',
@@ -121,8 +136,14 @@ class AnthropicReviewProvider implements ReviewProvider {
 
             if (!response.ok) {
               const headers: Record<string, string> = {};
-              response.headers.forEach((value, key) => { headers[key] = value; });
-              throw new HttpStatusError(response.status, `Anthropic returned HTTP ${response.status}`, headers);
+              response.headers.forEach((value, key) => {
+                headers[key] = value;
+              });
+              throw new HttpStatusError(
+                response.status,
+                `Anthropic returned HTTP ${response.status}`,
+                headers,
+              );
             }
 
             return response;
@@ -137,15 +158,16 @@ class AnthropicReviewProvider implements ReviewProvider {
       const latencyMs = Date.now() - startedAt;
       const payload = (await result.json()) as AnthropicResponse;
       const usage = toAnthropicUsage(payload.usage);
-      const textBlocks = (payload.content ?? []).filter((block) => block.type === 'text');
-      const content = extractTextContent(textBlocks.map((block) => block.text ?? ''));
+      const toolUseBlock = (payload.content ?? []).find(
+        (block) => block.type === 'tool_use' && block.name === REVIEW_RESULT_TOOL_NAME,
+      );
 
-      if (!content) {
+      if (!toolUseBlock) {
         return this.createMalformedOutputResult({ latencyMs, usage });
       }
 
       try {
-        const parsed = parseReviewResult(JSON.parse(stripMarkdownFence(content)));
+        const parsed = parseModelReviewResult(toolUseBlock.input);
         const providerDiagnostics: ReviewDiagnostics = {
           provider: this.name,
           model: this.model,
@@ -200,7 +222,13 @@ class AnthropicReviewProvider implements ReviewProvider {
     };
   }
 
-  private createMalformedOutputResult({ latencyMs, usage }: { latencyMs: number; usage: ReviewUsage | undefined }): ReviewResult {
+  private createMalformedOutputResult({
+    latencyMs,
+    usage,
+  }: {
+    latencyMs: number;
+    usage: ReviewUsage | undefined;
+  }): ReviewResult {
     return {
       outcome: 'neutral',
       summary: REVIEW_DEGRADED_SUMMARY,

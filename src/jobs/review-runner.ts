@@ -3,10 +3,15 @@ import type {
   GitHubInstallationClientFactory,
 } from '../github/app-client.js';
 import { buildGitHubReviewRequest, GitHubReviewRequestError } from '../github/review-request.js';
-import type { ReviewEngine, ReviewResult } from '../review/contracts.js';
+import type { ReviewEngine, ReviewResult, FindingObservation } from '../review/contracts.js';
 import type { OsvClient } from '../security/dependency-scanner.js';
 import { runReviewPipeline } from '../review/review-pipeline.js';
-import type { ReviewRunRecord, ReviewStateStore } from '../storage/sqlite.js';
+import type {
+  ReviewRunRecord,
+  ReviewStateStore,
+  DiffMode,
+  DiffFallbackReason,
+} from '../storage/sqlite.js';
 
 const PIPELINE_TIMEOUT_MS = 360_000;
 
@@ -19,6 +24,8 @@ export interface ScheduleReviewInput {
   readonly pathScope?: string;
   readonly triggerSource?: 'automatic' | 'command';
   readonly interactionIntent?: 'explain' | 'summarize' | 'security' | 'rerun' | 'suppress';
+  /** Unique command identifier for command-triggered reviews. When set, work unit key is unique per command. */
+  readonly commandId?: string;
 }
 
 export interface ScheduleReviewResult {
@@ -68,6 +75,46 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
           })
         ).headSha;
 
+      // Dedup Task 7: business-level work unit idempotency
+      const workUnitKey = buildWorkUnitKey({
+        repoId: input.repository,
+        prNumber: input.pullRequestNumber,
+        headSha: resolvedHeadSha,
+        triggerSource: input.triggerSource ?? 'automatic',
+        commandId: input.commandId,
+      });
+
+      const workUnitReservation = options.store.insertWorkUnit({
+        repoId: input.repository,
+        prNumber: input.pullRequestNumber,
+        triggerSource: input.triggerSource ?? 'automatic',
+        workUnitKey,
+      });
+
+      if (!workUnitReservation.created) {
+        // Work unit already exists — check if completed
+        const existingUnit = workUnitReservation.record;
+        if (existingUnit.status === 'completed' && existingUnit.runId) {
+          const existingRun = options.store.findReviewRun(existingUnit.runId);
+          if (existingRun) {
+            return {
+              status: 'duplicate',
+              reviewRunId: existingRun.id,
+              ...(existingRun.reviewRequest ? { reviewRequest: existingRun.reviewRequest } : {}),
+              ...(existingRun.reviewResult ? { reviewResult: existingRun.reviewResult } : {}),
+            };
+          }
+        }
+        // Work unit in progress or failed — still return duplicate to prevent double execution
+        if (existingUnit.runId) {
+          return {
+            status: 'duplicate',
+            reviewRunId: existingUnit.runId,
+          };
+        }
+      }
+
+      // Legacy identity-based dedupe (kept for backward compat, separate from work unit layer)
       const existingRun =
         input.triggerSource === 'command'
           ? null
@@ -78,6 +125,11 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
             });
 
       if (existingRun) {
+        // Link the work unit to the existing run
+        options.store.updateWorkUnit(workUnitKey, {
+          runId: existingRun.id,
+          status: 'completed',
+        });
         return {
           status: 'duplicate',
           reviewRunId: existingRun.id,
@@ -96,6 +148,9 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
         status: 'in_progress',
       });
 
+      // Link work unit to the newly created run
+      options.store.updateWorkUnit(workUnitKey, { runId: run.id, status: 'in_progress' });
+
       try {
         try {
           await options.onRunCreated?.(run);
@@ -103,8 +158,18 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
           /* lifecycle callback failure should not crash pipeline */
         }
 
+        // Dedup Task 6: compute incremental review provenance
+        const incrementalState = await resolveIncrementalBase(
+          client,
+          options.store,
+          input.repository,
+          input.pullRequestNumber,
+          resolvedHeadSha,
+        );
+
         const reviewRequest = await buildGitHubReviewRequest({
           client,
+          installationId: input.installationId,
           repository: input.repository,
           pullRequestNumber: input.pullRequestNumber,
           expectedHeadSha: resolvedHeadSha,
@@ -138,6 +203,7 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
               reviewEngine: options.reviewEngine,
               ...(options.osvClient ? { osvClient: options.osvClient } : {}),
               timeoutMs: PIPELINE_TIMEOUT_MS,
+              runId: run.id,
             },
           );
 
@@ -147,6 +213,25 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
             reviewResult: pipelineResult.result,
           });
 
+          // Dual-write: persist structured observations (Dedup Task 5)
+          persistObservations(options.store, run.id, input.repository, pipelineResult.observations);
+
+          // Dedup Task 6: persist incremental review provenance
+          options.store.updateReviewRunProvenance(run.id, {
+            ...(incrementalState.baseHeadSha ? { baseHeadSha: incrementalState.baseHeadSha } : {}),
+            diffMode: incrementalState.diffMode,
+            ...(incrementalState.fallbackReason
+              ? { diffFallbackReason: incrementalState.fallbackReason }
+              : {}),
+            workUnitKey,
+          });
+
+          // Dedup Task 7: mark work unit completed
+          options.store.updateWorkUnit(workUnitKey, {
+            runId: run.id,
+            status: 'completed',
+          });
+
           return {
             status: 'queued',
             reviewRunId: run.id,
@@ -154,6 +239,22 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
             reviewResult: pipelineResult.result,
           };
         }
+
+        // Dedup Task 6: persist provenance for non-engine path too
+        options.store.updateReviewRunProvenance(run.id, {
+          ...(incrementalState.baseHeadSha ? { baseHeadSha: incrementalState.baseHeadSha } : {}),
+          diffMode: incrementalState.diffMode,
+          ...(incrementalState.fallbackReason
+            ? { diffFallbackReason: incrementalState.fallbackReason }
+            : {}),
+          workUnitKey,
+        });
+
+        // Dedup Task 7: mark work unit completed (non-engine path)
+        options.store.updateWorkUnit(workUnitKey, {
+          runId: run.id,
+          status: 'completed',
+        });
 
         return {
           status: 'queued',
@@ -166,10 +267,78 @@ export function createReviewRunner(options: CreateReviewRunnerOptions): ReviewRu
           errorCode: failure.code,
           errorMessage: failure.message,
         });
+        // Dedup Task 7: mark work unit failed so a retry can claim it
+        options.store.updateWorkUnit(workUnitKey, { status: 'failed' });
         throw failure;
       }
     },
   };
+}
+
+/**
+ * Build a deterministic work-unit key for business-level idempotency.
+ *
+ * - Automatic triggers: `auto:<repoId>:<prNumber>:<headSha>` — same key for duplicate deliveries
+ * - Command triggers: `cmd:<repoId>:<prNumber>:<headSha>:<commandId>` — unique per command
+ */
+export function buildWorkUnitKey(context: {
+  repoId: string | number;
+  prNumber: number;
+  headSha: string;
+  triggerSource: string;
+  commandId?: string | undefined;
+}): string {
+  if (context.triggerSource === 'command' && context.commandId) {
+    return `cmd:${context.repoId}:${context.prNumber}:${context.headSha}:${context.commandId}`;
+  }
+  return `auto:${context.repoId}:${context.prNumber}:${context.headSha}`;
+}
+
+/**
+ * Persist structured observations from a pipeline run into tracked findings.
+ * This is a dual-write — if persistence fails, log and continue.
+ * Each observation is matched to an existing tracked finding by identity composite,
+ * or a new tracked finding is created if none exists.
+ */
+function persistObservations(
+  store: ReviewStateStore,
+  runId: string,
+  repository: string,
+  observations: readonly FindingObservation[] | undefined,
+): void {
+  if (!observations || observations.length === 0) return;
+
+  try {
+    for (const obs of observations) {
+      const composite = obs.identity?.composite ?? obs.fingerprint;
+      if (!composite) continue;
+
+      // Look up or create tracked finding
+      let tracked = store.getTrackedFinding(repository, composite);
+      if (tracked) {
+        store.updateTrackedFinding(tracked.id, { lastSeenRunId: runId });
+      } else {
+        tracked = store.insertTrackedFinding({
+          repoId: repository,
+          identityComposite: composite,
+          firstSeenRunId: runId,
+          lastSeenRunId: runId,
+        });
+      }
+
+      // Insert observation row
+      store.insertObservation({
+        trackedFindingId: tracked.id,
+        runId,
+        fingerprint: obs.fingerprint,
+        ...(obs.identity ? { identityJson: JSON.stringify(obs.identity) } : {}),
+        outcome: obs.outcome ?? 'published',
+      });
+    }
+  } catch {
+    // Observation persistence is optional — log warning and continue
+    // In production this would use the logger
+  }
 }
 
 /**
@@ -197,6 +366,76 @@ export async function getIncrementalDiff(
   } catch {
     // Comparison failed (force push, rebased, etc.) — fall back to full review
     return null;
+  }
+}
+
+interface IncrementalState {
+  readonly baseHeadSha?: string;
+  readonly diffMode: DiffMode;
+  readonly fallbackReason?: DiffFallbackReason;
+}
+
+/**
+ * Resolve incremental review base for a PR.
+ * Looks up the last successfully reviewed head, attempts an incremental compare,
+ * and falls back to full review with an explicit reason when needed.
+ */
+async function resolveIncrementalBase(
+  client: GitHubInstallationClient,
+  store: ReviewStateStore,
+  repository: string,
+  pullRequestNumber: number,
+  currentHeadSha: string,
+): Promise<IncrementalState> {
+  // Look up previous successfully reviewed head SHA
+  const previousHead = store.getLastReviewedHead(repository, pullRequestNumber);
+
+  if (!previousHead) {
+    return { diffMode: 'full', fallbackReason: 'no_previous_head' };
+  }
+
+  // Same head as before — still a full review (no delta)
+  if (previousHead === currentHeadSha) {
+    return { diffMode: 'full', fallbackReason: 'no_previous_head' };
+  }
+
+  // Check if client supports compare
+  if (!client.compareCommits) {
+    return {
+      baseHeadSha: previousHead,
+      diffMode: 'full',
+      fallbackReason: 'compare_failed',
+    };
+  }
+
+  // Attempt incremental compare
+  try {
+    const comparison = await client.compareCommits({
+      repository,
+      base: previousHead,
+      head: currentHeadSha,
+    });
+
+    if (comparison.diff === null) {
+      return {
+        baseHeadSha: previousHead,
+        diffMode: 'full',
+        fallbackReason: 'ancestry_lost',
+      };
+    }
+
+    // Ancestry intact, incremental diff available
+    return {
+      baseHeadSha: previousHead,
+      diffMode: 'incremental',
+    };
+  } catch {
+    // Compare failed — fall back to full review
+    return {
+      baseHeadSha: previousHead,
+      diffMode: 'full',
+      fallbackReason: 'compare_failed',
+    };
   }
 }
 

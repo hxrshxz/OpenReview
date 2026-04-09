@@ -15,7 +15,7 @@ import {
   withDiagnostics,
   withProviderDefaults,
 } from './provider-helpers.js';
-import { parseReviewResult } from './schema.js';
+import { parseModelReviewResult } from './schema.js';
 import { withRetry, HttpStatusError } from '../shared/retry.js';
 
 const DEFAULT_TIMEOUT_MS = 360_000;
@@ -41,7 +41,10 @@ interface VertexResponse {
 }
 
 export interface VertexProviderOptions {
-  readonly env: Pick<Env, 'VERTEX_PROJECT' | 'VERTEX_REGION' | 'VERTEX_MODEL' | 'VERTEX_SERVICE_ACCOUNT_JSON'>;
+  readonly env: Pick<
+    Env,
+    'VERTEX_PROJECT' | 'VERTEX_REGION' | 'VERTEX_MODEL' | 'VERTEX_SERVICE_ACCOUNT_JSON'
+  >;
   readonly fetch?: typeof globalThis.fetch;
   readonly timeoutMs?: number;
   readonly maxRetries?: number;
@@ -103,8 +106,7 @@ class VertexReviewProvider implements ReviewProvider {
       });
     }
 
-    const apiUrl =
-      `https://${this.region}-aiplatform.googleapis.com/v1/projects/${this.project}/locations/${this.region}/publishers/google/models/${this.model}:generateContent`;
+    const apiUrl = `https://${this.region}-aiplatform.googleapis.com/v1/projects/${this.project}/locations/${this.region}/publishers/google/models/${this.model}:generateContent`;
 
     const startedAt = Date.now();
 
@@ -148,8 +150,14 @@ class VertexReviewProvider implements ReviewProvider {
 
             if (!response.ok) {
               const headers: Record<string, string> = {};
-              response.headers.forEach((value, key) => { headers[key] = value; });
-              throw new HttpStatusError(response.status, `Vertex AI returned HTTP ${response.status}`, headers);
+              response.headers.forEach((value, key) => {
+                headers[key] = value;
+              });
+              throw new HttpStatusError(
+                response.status,
+                `Vertex AI returned HTTP ${response.status}`,
+                headers,
+              );
             }
 
             return response;
@@ -172,7 +180,7 @@ class VertexReviewProvider implements ReviewProvider {
       }
 
       try {
-        const parsed = parseReviewResult(JSON.parse(stripMarkdownFence(content)));
+        const parsed = parseModelReviewResult(JSON.parse(stripMarkdownFence(content)));
         const providerDiagnostics: ReviewDiagnostics = {
           provider: this.name,
           model: this.model,
@@ -218,9 +226,7 @@ class VertexReviewProvider implements ReviewProvider {
     return null;
   }
 
-  private toVertexUsage(
-    usageMetadata: VertexResponse['usageMetadata'],
-  ): ReviewUsage | undefined {
+  private toVertexUsage(usageMetadata: VertexResponse['usageMetadata']): ReviewUsage | undefined {
     if (!usageMetadata) {
       return undefined;
     }

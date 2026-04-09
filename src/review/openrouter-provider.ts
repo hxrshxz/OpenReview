@@ -15,7 +15,7 @@ import {
   withDiagnostics,
   withProviderDefaults,
 } from './provider-helpers.js';
-import { parseReviewResult } from './schema.js';
+import { parseModelReviewResult } from './schema.js';
 import { withRetry, HttpStatusError } from '../shared/retry.js';
 
 const DEFAULT_OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
@@ -36,11 +36,13 @@ interface OpenRouterResponse {
 }
 
 export interface OpenRouterProviderOptions {
-  readonly env: Pick<Env, 'OPENROUTER_API_KEY' | 'OPENROUTER_MODEL' | 'OPENROUTER_BASE_URL'> | {
-    readonly OPENROUTER_API_KEY?: string;
-    readonly OPENROUTER_MODEL?: string;
-    readonly OPENROUTER_BASE_URL?: string;
-  };
+  readonly env:
+    | Pick<Env, 'OPENROUTER_API_KEY' | 'OPENROUTER_MODEL' | 'OPENROUTER_BASE_URL'>
+    | {
+        readonly OPENROUTER_API_KEY?: string;
+        readonly OPENROUTER_MODEL?: string;
+        readonly OPENROUTER_BASE_URL?: string;
+      };
   readonly fetch?: typeof fetch;
   readonly apiUrl?: string;
   readonly timeoutMs?: number;
@@ -65,7 +67,8 @@ class OpenRouterReviewProvider implements ReviewProvider {
     this.apiKey = options.env.OPENROUTER_API_KEY?.trim();
     this.model = options.env.OPENROUTER_MODEL?.trim() || 'openrouter/unspecified';
     this.fetchImpl = options.fetch ?? fetch;
-    this.apiUrl = options.apiUrl ?? options.env.OPENROUTER_BASE_URL?.trim() ?? DEFAULT_OPENROUTER_API_URL;
+    this.apiUrl =
+      options.apiUrl ?? options.env.OPENROUTER_BASE_URL?.trim() ?? DEFAULT_OPENROUTER_API_URL;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
   }
@@ -115,8 +118,14 @@ class OpenRouterReviewProvider implements ReviewProvider {
 
             if (!response.ok) {
               const headers: Record<string, string> = {};
-              response.headers.forEach((value, key) => { headers[key] = value; });
-              throw new HttpStatusError(response.status, `OpenRouter returned HTTP ${response.status}`, headers);
+              response.headers.forEach((value, key) => {
+                headers[key] = value;
+              });
+              throw new HttpStatusError(
+                response.status,
+                `OpenRouter returned HTTP ${response.status}`,
+                headers,
+              );
             }
 
             return response;
@@ -138,7 +147,7 @@ class OpenRouterReviewProvider implements ReviewProvider {
       }
 
       try {
-        const parsed = parseReviewResult(JSON.parse(stripMarkdownFence(content)));
+        const parsed = parseModelReviewResult(JSON.parse(stripMarkdownFence(content)));
         const providerDiagnostics: ReviewDiagnostics = {
           provider: this.name,
           model: this.model,
@@ -181,7 +190,13 @@ class OpenRouterReviewProvider implements ReviewProvider {
     };
   }
 
-  private createMalformedOutputResult({ latencyMs, usage }: { latencyMs: number; usage: ReviewUsage | undefined }): ReviewResult {
+  private createMalformedOutputResult({
+    latencyMs,
+    usage,
+  }: {
+    latencyMs: number;
+    usage: ReviewUsage | undefined;
+  }): ReviewResult {
     return {
       outcome: 'neutral',
       summary: REVIEW_DEGRADED_SUMMARY,
@@ -200,4 +215,3 @@ class OpenRouterReviewProvider implements ReviewProvider {
     };
   }
 }
-

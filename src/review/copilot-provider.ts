@@ -15,7 +15,7 @@ import {
   withDiagnostics,
   withProviderDefaults,
 } from './provider-helpers.js';
-import { parseReviewResult } from './schema.js';
+import { parseModelReviewResult } from './schema.js';
 import { withRetry, HttpStatusError } from '../shared/retry.js';
 
 const DEFAULT_TIMEOUT_MS = 360_000;
@@ -149,7 +149,7 @@ class CopilotReviewProvider implements ReviewProvider {
       }
 
       try {
-        const parsed = parseReviewResult(JSON.parse(stripMarkdownFence(content)));
+        const parsed = parseModelReviewResult(JSON.parse(stripMarkdownFence(content)));
         const providerDiagnostics: ReviewDiagnostics = {
           provider: this.name,
           model: this.model,

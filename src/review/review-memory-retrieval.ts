@@ -6,12 +6,24 @@ import type {
   ReviewMemorySource,
   ReviewRequestFile,
 } from './contracts.js';
+import { buildReviewMemorySourceSearchText } from './review-memory.js';
 
 const MAX_SELECTED_SOURCES = 3;
+const MAX_FUSED_CANDIDATES = 5;
 const BM25_WEIGHT = 0.7;
 const PATH_PROXIMITY_WEIGHT = 0.3;
 const BM25_K1 = 1.2;
 const BM25_B = 0.75;
+const RRF_K = 60;
+
+type HybridReviewMemorySource = ReviewMemorySource & {
+  readonly embedding?: readonly number[];
+  readonly retrievalDebug?: {
+    readonly lexicalRank?: number;
+    readonly embeddingRank?: number;
+    readonly fusedScore?: number;
+  };
+};
 
 const STOP_WORDS = new Set([
   'const',
@@ -62,6 +74,7 @@ export function selectReviewMemoryContext(input: {
   activeHeadSha: string;
   files?: readonly ReviewRequestFile[];
   diff: string;
+  queryEmbedding?: readonly number[];
 }): ReviewMemoryContext {
   if (input.memoryContext.headSha !== input.activeHeadSha) {
     // 6c: Return degraded context instead of empty when stale
@@ -100,7 +113,7 @@ export function selectReviewMemoryContext(input: {
   const docFrequency = computeDocumentFrequency(corpusDocs);
   const corpusSize = corpusDocs.length;
 
-  const ranked = input.memoryContext.sources
+  const lexicalRanked = input.memoryContext.sources
     .map((source, index) => {
       const docTokens = corpusDocs[index]!;
       const bm25Score = scoreBM25(queryTokens, docTokens, avgDocLength, docFrequency, corpusSize);
@@ -110,9 +123,16 @@ export function selectReviewMemoryContext(input: {
       return { source, index, score: combined };
     })
     .filter((entry) => entry.score > 0)
-    .sort((left, right) => right.score - left.score || left.index - right.index)
-    .slice(0, MAX_SELECTED_SOURCES)
-    .map((entry) => entry.source);
+    .sort((left, right) => right.score - left.score || left.index - right.index);
+
+  const ranked = selectHybridSources({
+    sources: input.memoryContext.sources,
+    lexicalRanked,
+    queryTokens,
+    pathSegments,
+    changedPaths,
+    ...(input.queryEmbedding ? { queryEmbedding: input.queryEmbedding } : {}),
+  });
 
   if (ranked.length === 0) {
     return {
@@ -143,10 +163,115 @@ export function selectReviewMemoryContext(input: {
       selectionStatus: 'hit',
       selectedSourceCount: ranked.length,
       selectedPaths: ranked.map((source) => source.path),
-      reason: 'Selected by BM25 relevance scoring with path proximity boosting.',
+      reason:
+        input.queryEmbedding &&
+        ranked.some((source) => source.retrievalDebug?.embeddingRank !== undefined)
+          ? 'Selected by hybrid lexical plus embedding retrieval with deterministic fusion.'
+          : 'Selected by BM25 relevance scoring with path proximity boosting.',
       activeHeadSha: input.activeHeadSha,
     },
   };
+}
+
+function selectHybridSources(input: {
+  sources: readonly ReviewMemorySource[];
+  lexicalRanked: Array<{ source: ReviewMemorySource; index: number; score: number }>;
+  queryTokens: readonly string[];
+  pathSegments: ReadonlySet<string>;
+  changedPaths: readonly string[];
+  queryEmbedding?: readonly number[];
+}): HybridReviewMemorySource[] {
+  const lexicalTop = input.lexicalRanked
+    .slice(0, MAX_SELECTED_SOURCES)
+    .map((entry) => entry.source as HybridReviewMemorySource);
+
+  if (!input.queryEmbedding || input.queryEmbedding.length === 0) {
+    return lexicalTop;
+  }
+
+  const embeddingRanked = input.sources
+    .map((source, index) => {
+      const embedding = (source as HybridReviewMemorySource).embedding;
+      if (!embedding || embedding.length === 0) {
+        return null;
+      }
+
+      return {
+        source,
+        index,
+        score: dotProduct(input.queryEmbedding!, embedding),
+      };
+    })
+    .filter(
+      (entry): entry is { source: ReviewMemorySource; index: number; score: number } =>
+        entry !== null,
+    )
+    .filter((entry) => entry.score > 0)
+    .sort((left, right) => right.score - left.score || left.index - right.index);
+
+  if (embeddingRanked.length === 0) {
+    return lexicalTop;
+  }
+
+  const lexicalRanks = new Map<string, number>();
+  for (const [index, entry] of input.lexicalRanked.entries()) {
+    lexicalRanks.set(entry.source.path, index + 1);
+  }
+
+  const embeddingRanks = new Map<string, number>();
+  for (const [index, entry] of embeddingRanked.entries()) {
+    embeddingRanks.set(entry.source.path, index + 1);
+  }
+
+  const fusedCandidates = input.sources
+    .map((source, index) => {
+      const lexicalRank = lexicalRanks.get(source.path);
+      const embeddingRank = embeddingRanks.get(source.path);
+      if (lexicalRank === undefined && embeddingRank === undefined) {
+        return null;
+      }
+
+      const fusedScore = reciprocalRankFusion(lexicalRank) + reciprocalRankFusion(embeddingRank);
+      const pathProximity = scorePathProximity(source, new Set(input.pathSegments));
+      const queryOverlap = scoreQueryOverlap(source, input.queryTokens);
+      const changedPathMentions = scoreChangedPathMentions(source, input.changedPaths);
+      const rerankScore =
+        fusedScore + 0.02 * pathProximity + 0.03 * queryOverlap + 0.05 * changedPathMentions;
+
+      return {
+        source,
+        index,
+        lexicalRank,
+        embeddingRank,
+        fusedScore,
+        rerankScore,
+        hasLocalEvidence:
+          lexicalRank !== undefined ||
+          pathProximity > 0 ||
+          queryOverlap > 0 ||
+          changedPathMentions > 0 ||
+          embeddingRank === 1,
+      };
+    })
+    .filter((entry) => entry !== null)
+    .filter((entry) => entry.hasLocalEvidence)
+    .sort((left, right) => right.fusedScore - left.fusedScore || left.index - right.index)
+    .slice(0, MAX_FUSED_CANDIDATES)
+    .sort((left, right) => right.rerankScore - left.rerankScore || left.index - right.index)
+    .slice(0, MAX_SELECTED_SOURCES)
+    .map(
+      (entry) =>
+        ({
+          ...entry.source,
+          retrievalDebug: {
+            ...(entry.lexicalRank !== undefined ? { lexicalRank: entry.lexicalRank } : {}),
+            ...(entry.embeddingRank !== undefined ? { embeddingRank: entry.embeddingRank } : {}),
+            fusedScore: Number(entry.fusedScore.toFixed(6)),
+          },
+        }) as HybridReviewMemorySource,
+    );
+
+  return fusedCandidates.length > 0 ? fusedCandidates : lexicalTop;
 }
 
 function collectQueryTokens(
@@ -262,6 +387,59 @@ function scorePathProximity(source: ReviewMemorySource, pathSegments: Set<string
 
   // Normalize to 0–1 range
   return matches / pathSegments.size;
+}
+
+function reciprocalRankFusion(rank: number | undefined): number {
+  return rank === undefined ? 0 : 1 / (RRF_K + rank);
+}
+
+function scoreQueryOverlap(source: ReviewMemorySource, queryTokens: readonly string[]): number {
+  if (queryTokens.length === 0) {
+    return 0;
+  }
+
+  const sourceTokens = new Set(tokenize(buildReviewMemorySourceSearchText(source)));
+  let matches = 0;
+  for (const token of queryTokens) {
+    if (sourceTokens.has(token)) {
+      matches += 1;
+    }
+  }
+
+  return matches / queryTokens.length;
+}
+
+function scoreChangedPathMentions(
+  source: ReviewMemorySource,
+  changedPaths: readonly string[],
+): number {
+  if (changedPaths.length === 0) {
+    return 0;
+  }
+
+  const sourceText = buildReviewMemorySourceSearchText(source).toLowerCase();
+  let matches = 0;
+  for (const changedPath of changedPaths) {
+    const fileName = changedPath
+      .split('/')
+      .at(-1)
+      ?.replace(/\.[^.]+$/, '')
+      .toLowerCase();
+    if (fileName && fileName.length >= 3 && sourceText.includes(fileName)) {
+      matches += 1;
+    }
+  }
+
+  return matches / changedPaths.length;
+}
+
+function dotProduct(left: readonly number[], right: readonly number[]): number {
+  const length = Math.min(left.length, right.length);
+  let score = 0;
+  for (let index = 0; index < length; index += 1) {
+    score += (left[index] ?? 0) * (right[index] ?? 0);
+  }
+  return score;
 }
 
 function tokenize(value: string): string[] {

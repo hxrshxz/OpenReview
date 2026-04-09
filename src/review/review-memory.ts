@@ -3,6 +3,11 @@ import { join } from 'node:path';
 
 import type { GitHubInstallationClient } from '../github/app-client.js';
 import type { ReviewMemoryContext, ReviewMemorySource } from './contracts.js';
+import {
+  resolveReviewMemorySourceEmbeddings,
+  type ReviewMemoryEmbeddingCache,
+  type ReviewMemoryEmbeddingScorer,
+} from './review-memory-embeddings.js';
 
 /** Always fetched regardless of ecosystem. */
 const UNIVERSAL_CANDIDATES = [
@@ -65,10 +70,18 @@ interface ReviewMemoryDocument {
   readonly content: string;
 }
 
+export function buildReviewMemorySourceSearchText(
+  source: Pick<ReviewMemorySource, 'path' | 'title' | 'excerpt'>,
+): string {
+  return [source.path, source.title, source.excerpt].join(' ');
+}
+
 export async function loadGitHubReviewMemory(input: {
   client: GitHubInstallationClient;
   repository: string;
   headSha: string;
+  embeddingScorer?: ReviewMemoryEmbeddingScorer;
+  embeddingCache?: ReviewMemoryEmbeddingCache;
   now?: () => Date;
 }): Promise<ReviewMemoryContext | undefined> {
   if (!input.client.getRepositoryContent) {
@@ -84,26 +97,40 @@ export async function loadGitHubReviewMemory(input: {
     return content ? { path, content } : null;
   };
 
-  const candidates = await resolveCandidates(
-    (path: string) => fetchFile(path).then((doc) => doc !== null),
+  const candidates = await resolveCandidates((path: string) =>
+    fetchFile(path).then((doc) => doc !== null),
   );
 
-  const documents = (
-    await Promise.all(candidates.map(fetchFile))
-  ).filter((value): value is ReviewMemoryDocument => value !== null);
+  const documents = (await Promise.all(candidates.map(fetchFile))).filter(
+    (value): value is ReviewMemoryDocument => value !== null,
+  );
 
-  return buildReviewMemoryContext({
+  const context = buildReviewMemoryContext({
     repository: input.repository,
     headSha: input.headSha,
     documents,
     ...(input.now ? { now: input.now } : {}),
   });
+
+  if (context && input.embeddingScorer) {
+    await primeReviewMemoryEmbeddings({
+      repository: input.repository,
+      headSha: input.headSha,
+      sources: context.sources,
+      scorer: input.embeddingScorer,
+      ...(input.embeddingCache ? { cache: input.embeddingCache } : {}),
+    });
+  }
+
+  return context;
 }
 
 export async function loadLocalReviewMemory(input: {
   cwd: string;
   repository: string;
   headSha: string;
+  embeddingScorer?: ReviewMemoryEmbeddingScorer;
+  embeddingCache?: ReviewMemoryEmbeddingCache;
   now?: () => Date;
 }): Promise<ReviewMemoryContext | undefined> {
   const fileExists = async (relativePath: string): Promise<boolean> => {
@@ -117,27 +144,41 @@ export async function loadLocalReviewMemory(input: {
 
   const candidates = await resolveCandidates(fileExists);
 
-  const documents = (await Promise.all(
-    candidates.map(async (relativePath): Promise<ReviewMemoryDocument | null> => {
-      try {
-        const content = await readFile(join(input.cwd, relativePath), 'utf8');
-        return { path: relativePath, content };
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          return null;
+  const documents = (
+    await Promise.all(
+      candidates.map(async (relativePath): Promise<ReviewMemoryDocument | null> => {
+        try {
+          const content = await readFile(join(input.cwd, relativePath), 'utf8');
+          return { path: relativePath, content };
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            return null;
+          }
+
+          throw error;
         }
+      }),
+    )
+  ).filter((value): value is ReviewMemoryDocument => value !== null);
 
-        throw error;
-      }
-    }),
-  )).filter((value): value is ReviewMemoryDocument => value !== null);
-
-  return buildReviewMemoryContext({
+  const context = buildReviewMemoryContext({
     repository: input.repository,
     headSha: input.headSha,
     documents,
     ...(input.now ? { now: input.now } : {}),
   });
+
+  if (context && input.embeddingScorer) {
+    await primeReviewMemoryEmbeddings({
+      repository: input.repository,
+      headSha: input.headSha,
+      sources: context.sources,
+      scorer: input.embeddingScorer,
+      ...(input.embeddingCache ? { cache: input.embeddingCache } : {}),
+    });
+  }
+
+  return context;
 }
 
 export function buildReviewMemoryContext(input: {
@@ -178,9 +219,7 @@ export function buildReviewMemoryContext(input: {
  * 3. Tooling/lint config — only if they exist
  * Lock files are always skipped.
  */
-async function resolveCandidates(
-  exists: (path: string) => Promise<boolean>,
-): Promise<string[]> {
+async function resolveCandidates(exists: (path: string) => Promise<boolean>): Promise<string[]> {
   const candidates = new Set<string>();
 
   // Tier 1: Universal
@@ -265,8 +304,12 @@ function summarizePackageJson(content: string): string | null {
       parsed.type ? `type: ${parsed.type}` : null,
       parsed.packageManager ? `packageManager: ${parsed.packageManager}` : null,
       parsed.scripts ? `scripts: ${Object.keys(parsed.scripts).slice(0, 8).join(', ')}` : null,
-      parsed.dependencies ? `dependencies: ${Object.keys(parsed.dependencies).slice(0, 8).join(', ')}` : null,
-      parsed.devDependencies ? `devDependencies: ${Object.keys(parsed.devDependencies).slice(0, 8).join(', ')}` : null,
+      parsed.dependencies
+        ? `dependencies: ${Object.keys(parsed.dependencies).slice(0, 8).join(', ')}`
+        : null,
+      parsed.devDependencies
+        ? `devDependencies: ${Object.keys(parsed.devDependencies).slice(0, 8).join(', ')}`
+        : null,
     ].filter((line): line is string => line !== null && line.trim() !== '');
 
     return lines.length > 0 ? truncate(lines.join(' | ')) : null;
@@ -337,4 +380,18 @@ function normalizeText(value: string): string {
 
 function truncate(value: string): string {
   return value.length > MAX_EXCERPT_LENGTH ? `${value.slice(0, MAX_EXCERPT_LENGTH - 1)}…` : value;
+}
+
+async function primeReviewMemoryEmbeddings(input: {
+  repository: string;
+  headSha: string;
+  sources: readonly ReviewMemorySource[];
+  scorer: ReviewMemoryEmbeddingScorer;
+  cache?: ReviewMemoryEmbeddingCache;
+}): Promise<void> {
+  try {
+    await resolveReviewMemorySourceEmbeddings(input);
+  } catch {
+    // Embeddings are an optional retrieval signal. Memory loading must degrade gracefully.
+  }
 }

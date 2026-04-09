@@ -2,6 +2,11 @@ import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 
 import type { ReviewRequest, ReviewResult } from '../review/review-engine.js';
+import type {
+  SecurityFindingStateRecord,
+  SecurityFindingType,
+  SecuritySuppressionState,
+} from '../review/contracts.js';
 
 import { initializeDatabase } from './schema.js';
 import {
@@ -14,6 +19,14 @@ import {
   mapRepoGotcha,
   isSqliteConstraintError,
   createFindingFingerprint,
+  rowToGovernedMemory,
+  rowToSuppression,
+  rowToExemplar,
+  mapGotchaToGovernedMemory,
+  mapTrackedFindingRow,
+  mapFindingObservationRow,
+  mapWorkUnitRow,
+  mapPublicationProjectionRow,
 } from './mappers.js';
 
 export type ReviewRunPhase = 'collecting_context' | 'queued' | 'reviewed' | 'failed';
@@ -114,6 +127,147 @@ export interface UpsertGotchaInput {
   readonly description: string;
   readonly filePattern?: string;
 }
+
+// ---------------------------------------------------------------------------
+// Governed memory record types
+// ---------------------------------------------------------------------------
+
+import type {
+  MemoryKind,
+  MemoryLifecycleState,
+  EvidenceStrength,
+  EvidenceCounts,
+  GovernedMemory,
+} from '../review/contracts.js';
+
+export interface GovernedMemoryRecord {
+  readonly id: string;
+  readonly repoId: string;
+  readonly kind: MemoryKind;
+  readonly lifecycleState: MemoryLifecycleState;
+  readonly evidenceStrength: EvidenceStrength;
+  readonly content: string;
+  readonly scope: GovernedMemory['scope'];
+  readonly evidenceCounts: EvidenceCounts;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly expiresAt?: string;
+}
+
+export interface SuppressionRecord {
+  readonly id: string;
+  readonly repoId: string;
+  readonly memoryId?: string;
+  readonly reason: string;
+  readonly actor: string;
+  readonly scope: 'baseline' | 'finding' | 'pattern';
+  readonly status: 'active' | 'expired' | 'revoked';
+  readonly createdAt: string;
+  readonly expiresAt?: string;
+  readonly fingerprint?: string;
+  readonly pathPattern?: string;
+  readonly category?: string;
+  readonly title?: string;
+}
+
+export interface ExemplarRecord {
+  readonly id: string;
+  readonly repoId: string;
+  readonly memoryId?: string;
+  readonly findingFingerprint?: string;
+  readonly outcome: string;
+  readonly reviewRunId?: string;
+  readonly severity?: string;
+  readonly category?: string;
+  readonly title?: string;
+  readonly path?: string;
+  readonly line?: number;
+  readonly bodyHash?: string;
+  readonly feedbackActor?: string;
+  readonly createdAt: string;
+  readonly updatedAt?: string;
+}
+
+export interface RepoMemoryEmbeddingRecord {
+  readonly repository: string;
+  readonly headSha: string;
+  readonly sourcePath: string;
+  readonly contentHash: string;
+  readonly embeddingJson: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface RepoFileCoChangeScore {
+  readonly path: string;
+  readonly score: number;
+}
+
+// ---------------------------------------------------------------------------
+// Tracked finding record types (Dedup Task 4)
+// ---------------------------------------------------------------------------
+
+export type TrackedFindingState = 'active' | 'resolved' | 'suppressed';
+
+export interface TrackedFindingRecord {
+  readonly id: string;
+  readonly repoId: string;
+  readonly identityComposite: string;
+  readonly firstSeenRunId: string;
+  readonly lastSeenRunId: string;
+  readonly currentState: TrackedFindingState;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface FindingObservationRecord {
+  readonly id: string;
+  readonly trackedFindingId: string;
+  readonly runId: string;
+  readonly fingerprint?: string;
+  readonly identityJson?: string;
+  readonly outcome: string;
+  readonly observedAt: string;
+}
+
+export type WorkUnitStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
+
+export interface ReviewWorkUnitRecord {
+  readonly id: string;
+  readonly repoId: string;
+  readonly prNumber: number;
+  readonly triggerSource: string;
+  readonly workUnitKey: string;
+  readonly runId?: string;
+  readonly status: WorkUnitStatus;
+  readonly createdAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// Publication projection record types (Dedup Task 8)
+// ---------------------------------------------------------------------------
+
+export type ProjectionCommentType = 'inline' | 'summary';
+export type ProjectionStatus = 'active' | 'superseded' | 'hidden';
+
+export interface PublicationProjectionRecord {
+  readonly id: string;
+  readonly trackedFindingId: string;
+  readonly reviewRunId: string;
+  readonly commentId?: string;
+  readonly commentType: ProjectionCommentType;
+  readonly projectionKey: string;
+  readonly status: ProjectionStatus;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type DiffMode = 'incremental' | 'full';
+export type DiffFallbackReason =
+  | 'no_previous_head'
+  | 'compare_failed'
+  | 'ancestry_lost'
+  | 'force_full';
 
 export interface CreateReviewStateStoreOptions {
   readonly databasePath: string;
@@ -227,6 +381,192 @@ export interface ReviewStateStore {
     dismissed: number;
     byReason: Record<string, number>;
   };
+
+  // --- Governed memory methods ---
+  insertMemory(input: {
+    id?: string;
+    repoId: string;
+    kind: MemoryKind;
+    lifecycleState?: MemoryLifecycleState;
+    evidenceStrength?: EvidenceStrength;
+    content: string;
+    scope?: GovernedMemory['scope'];
+    evidenceCounts?: EvidenceCounts;
+    expiresAt?: string;
+  }): GovernedMemoryRecord;
+  getMemoriesByRepo(repoId: string): GovernedMemoryRecord[];
+  updateMemoryState(
+    memoryId: string,
+    state: MemoryLifecycleState,
+    evidenceCounts?: EvidenceCounts,
+  ): void;
+  updateMemoryEvidence(
+    memoryId: string,
+    update: {
+      lifecycleState: MemoryLifecycleState;
+      evidenceStrength: EvidenceStrength;
+      evidenceCounts: EvidenceCounts;
+    },
+  ): void;
+  insertSuppression(input: {
+    id?: string;
+    repoId: string;
+    memoryId?: string;
+    reason: string;
+    actor?: string;
+    scope?: SuppressionRecord['scope'];
+    status?: SuppressionRecord['status'];
+    expiresAt?: string;
+    fingerprint?: string;
+    pathPattern?: string;
+    category?: string;
+    title?: string;
+  }): SuppressionRecord;
+  getActiveSuppressions(repoId: string): SuppressionRecord[];
+  insertExemplar(input: {
+    id?: string;
+    repoId: string;
+    memoryId?: string;
+    findingFingerprint?: string;
+    outcome: string;
+    reviewRunId?: string;
+  }): ExemplarRecord;
+  getExemplarsByRepo(repoId: string): ExemplarRecord[];
+
+  // --- Exemplar persistence methods (Task 8) ---
+  upsertExemplar(input: {
+    repoId: string;
+    findingFingerprint: string;
+    reviewRunId: string;
+    outcome: string;
+    severity?: string;
+    category?: string;
+    title?: string;
+    path?: string;
+    line?: number;
+    bodyHash?: string;
+  }): ExemplarRecord;
+  updateExemplarOutcome(input: {
+    repoId: string;
+    findingFingerprint: string;
+    outcome: string;
+    feedbackActor?: string;
+  }): ExemplarRecord | null;
+
+  // --- Dual-read fallback (Task 3) ---
+  getGovernedMemoriesWithFallback(repoId: string, installationId: number): GovernedMemory[];
+
+  // --- Security finding state methods ---
+  upsertSecurityFindingState(input: {
+    repoId: string;
+    findingType: SecurityFindingType;
+    findingFingerprint: string;
+    suppressionState: SecuritySuppressionState;
+    reason: string;
+    actor?: string;
+    expiresAt?: string;
+  }): SecurityFindingStateRecord;
+  getSecurityFindingState(
+    repoId: string,
+    findingType: SecurityFindingType,
+    findingFingerprint: string,
+  ): SecurityFindingStateRecord | null;
+  getActiveSecurityStates(
+    repoId: string,
+    findingType: SecurityFindingType,
+  ): SecurityFindingStateRecord[];
+  bulkCheckSecurityStates(
+    repoId: string,
+    findingType: SecurityFindingType,
+    fingerprints: readonly string[],
+  ): Map<string, SecurityFindingStateRecord>;
+
+  // --- Repo memory embedding cache methods ---
+  upsertRepoMemoryEmbedding(input: {
+    repository: string;
+    headSha: string;
+    sourcePath: string;
+    contentHash: string;
+    embeddingJson: string;
+  }): RepoMemoryEmbeddingRecord;
+  findRepoMemoryEmbedding(input: {
+    repository: string;
+    headSha: string;
+    sourcePath: string;
+  }): RepoMemoryEmbeddingRecord | null;
+
+  // --- Co-change tracking methods ---
+  recordRepoFileCoChangeSnapshot(input: {
+    repository: string;
+    paths: readonly string[];
+    eventKey?: string;
+  }): void;
+  listRepoFileCoChangeScores(input: {
+    repository: string;
+    paths: readonly string[];
+  }): RepoFileCoChangeScore[];
+
+  // --- Tracked finding methods (Dedup Task 4) ---
+  insertTrackedFinding(input: {
+    repoId: string;
+    identityComposite: string;
+    firstSeenRunId: string;
+    lastSeenRunId: string;
+    currentState?: TrackedFindingState;
+  }): TrackedFindingRecord;
+  getTrackedFinding(repoId: string, identityComposite: string): TrackedFindingRecord | null;
+  updateTrackedFinding(
+    id: string,
+    update: { lastSeenRunId: string; currentState?: TrackedFindingState },
+  ): void;
+  insertObservation(input: {
+    trackedFindingId: string;
+    runId: string;
+    fingerprint?: string;
+    identityJson?: string;
+    outcome?: string;
+  }): FindingObservationRecord;
+  getObservationsByRun(runId: string): FindingObservationRecord[];
+  insertWorkUnit(input: {
+    repoId: string;
+    prNumber: number;
+    triggerSource?: string;
+    workUnitKey: string;
+    runId?: string;
+    status?: WorkUnitStatus;
+  }): { created: boolean; record: ReviewWorkUnitRecord };
+  getWorkUnit(workUnitKey: string): ReviewWorkUnitRecord | null;
+  updateWorkUnit(workUnitKey: string, update: { runId?: string; status?: WorkUnitStatus }): void;
+  getLastReviewedHead(repoId: string, prNumber: number): string | null;
+  updateReviewRunProvenance(
+    reviewRunId: string,
+    input: {
+      baseHeadSha?: string;
+      diffMode?: DiffMode;
+      diffFallbackReason?: DiffFallbackReason;
+      workUnitKey?: string;
+    },
+  ): void;
+
+  // --- Promotion workflow methods (Task 10) ---
+  promoteMemory(memoryId: string, actor: string, reason: string): GovernedMemoryRecord;
+  revokeMemory(memoryId: string, actor: string, reason: string): GovernedMemoryRecord;
+  getApprovedMemories(repoId: string): GovernedMemoryRecord[];
+
+  // --- Publication projection methods (Dedup Task 8) ---
+  insertProjection(input: {
+    trackedFindingId: string;
+    reviewRunId: string;
+    commentId?: string;
+    commentType: ProjectionCommentType;
+    projectionKey: string;
+    status?: ProjectionStatus;
+  }): PublicationProjectionRecord;
+  getActiveProjection(trackedFindingId: string): PublicationProjectionRecord | null;
+  getProjectionsByRun(reviewRunId: string): PublicationProjectionRecord[];
+  supersedeProjection(projectionId: string): void;
+  getTrackedFindingsByRepo(repoId: string): TrackedFindingRecord[];
+
   close(): void;
 }
 
@@ -556,6 +896,341 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
     FROM review_feedback
     WHERE repository = @repository
     GROUP BY category, reason
+  `);
+
+  // --- Governed memory prepared statements ---
+  const insertMemoryStmt = db.prepare(`
+    INSERT INTO review_learning_memories (
+      id, repo_id, kind, lifecycle_state, evidence_strength,
+      content, scope, evidence_counts_json, created_at, updated_at, expires_at
+    ) VALUES (
+      @id, @repoId, @kind, @lifecycleState, @evidenceStrength,
+      @content, @scope, @evidenceCountsJson, @createdAt, @updatedAt, @expiresAt
+    )
+  `);
+  const selectMemoriesByRepoStmt = db.prepare(`
+    SELECT * FROM review_learning_memories
+    WHERE repo_id = @repoId
+    ORDER BY updated_at DESC
+  `);
+  const selectMemoryByIdStmt = db.prepare(`
+    SELECT * FROM review_learning_memories WHERE id = ?
+  `);
+  const updateMemoryStateStmt = db.prepare(`
+    UPDATE review_learning_memories
+    SET lifecycle_state = @lifecycleState,
+        evidence_counts_json = @evidenceCountsJson,
+        updated_at = @updatedAt
+    WHERE id = @memoryId
+  `);
+  const updateMemoryEvidenceStmt = db.prepare(`
+    UPDATE review_learning_memories
+    SET lifecycle_state = @lifecycleState,
+        evidence_strength = @evidenceStrength,
+        evidence_counts_json = @evidenceCountsJson,
+        updated_at = @updatedAt
+    WHERE id = @memoryId
+  `);
+  const insertSuppressionStmt = db.prepare(`
+    INSERT INTO review_suppressions (
+      id, repo_id, memory_id, reason, actor, scope, status, created_at, expires_at,
+      fingerprint, path_pattern, category, title
+    ) VALUES (
+      @id, @repoId, @memoryId, @reason, @actor, @scope, @status, @createdAt, @expiresAt,
+      @fingerprint, @pathPattern, @category, @title
+    )
+  `);
+  const selectActiveSuppressionsStmt = db.prepare(`
+    SELECT * FROM review_suppressions
+    WHERE repo_id = @repoId AND status = 'active'
+    ORDER BY created_at DESC
+  `);
+  const selectSuppressionByIdStmt = db.prepare(`
+    SELECT * FROM review_suppressions WHERE id = ?
+  `);
+  const insertExemplarStmt = db.prepare(`
+    INSERT INTO review_memory_exemplars (
+      id, repo_id, memory_id, finding_fingerprint, outcome, review_run_id, created_at
+    ) VALUES (
+      @id, @repoId, @memoryId, @findingFingerprint, @outcome, @reviewRunId, @createdAt
+    )
+  `);
+  const selectExemplarsByRepoStmt = db.prepare(`
+    SELECT * FROM review_memory_exemplars
+    WHERE repo_id = @repoId
+    ORDER BY created_at DESC
+  `);
+  const selectExemplarByIdStmt = db.prepare(`
+    SELECT * FROM review_memory_exemplars WHERE id = ?
+  `);
+
+  // --- Exemplar upsert/update prepared statements (Task 8) ---
+  const selectExemplarByFingerprintAndRunStmt = db.prepare(`
+    SELECT * FROM review_memory_exemplars
+    WHERE repo_id = @repoId AND finding_fingerprint = @findingFingerprint AND review_run_id = @reviewRunId
+    LIMIT 1
+  `);
+  const updateExemplarFieldsStmt = db.prepare(`
+    UPDATE review_memory_exemplars
+    SET outcome = @outcome,
+        severity = COALESCE(@severity, severity),
+        category = COALESCE(@category, category),
+        title = COALESCE(@title, title),
+        path = COALESCE(@path, path),
+        line = COALESCE(@line, line),
+        body_hash = COALESCE(@bodyHash, body_hash),
+        updated_at = @updatedAt
+    WHERE id = @id
+  `);
+  const insertExemplarFullStmt = db.prepare(`
+    INSERT INTO review_memory_exemplars (
+      id, repo_id, memory_id, finding_fingerprint, outcome, review_run_id,
+      severity, category, title, path, line, body_hash, created_at, updated_at
+    ) VALUES (
+      @id, @repoId, @memoryId, @findingFingerprint, @outcome, @reviewRunId,
+      @severity, @category, @title, @path, @line, @bodyHash, @createdAt, @updatedAt
+    )
+  `);
+  const selectExemplarsByFingerprintStmt = db.prepare(`
+    SELECT * FROM review_memory_exemplars
+    WHERE repo_id = @repoId AND finding_fingerprint = @findingFingerprint
+    ORDER BY created_at DESC
+    LIMIT 1
+  `);
+  const updateExemplarOutcomeStmt = db.prepare(`
+    UPDATE review_memory_exemplars
+    SET outcome = @outcome,
+        feedback_actor = @feedbackActor,
+        updated_at = @updatedAt
+    WHERE id = @id
+  `);
+
+  // --- Security finding state prepared statements ---
+  const upsertSecurityFindingStateStmt = db.prepare(`
+    INSERT INTO security_finding_states (
+      id, repo_id, finding_type, finding_fingerprint, suppression_state,
+      reason, actor, created_at, updated_at, expires_at
+    ) VALUES (
+      @id, @repoId, @findingType, @findingFingerprint, @suppressionState,
+      @reason, @actor, @createdAt, @updatedAt, @expiresAt
+    )
+    ON CONFLICT(repo_id, finding_type, finding_fingerprint) DO UPDATE SET
+      suppression_state = excluded.suppression_state,
+      reason = excluded.reason,
+      actor = excluded.actor,
+      updated_at = excluded.updated_at,
+      expires_at = excluded.expires_at
+  `);
+  const selectSecurityFindingStateStmt = db.prepare(`
+    SELECT * FROM security_finding_states
+    WHERE repo_id = @repoId AND finding_type = @findingType AND finding_fingerprint = @findingFingerprint
+    LIMIT 1
+  `);
+  const selectActiveSecurityStatesStmt = db.prepare(`
+    SELECT * FROM security_finding_states
+    WHERE repo_id = @repoId
+      AND finding_type = @findingType
+      AND (expires_at IS NULL OR expires_at > @now)
+    ORDER BY updated_at DESC
+  `);
+
+  function mapSecurityFindingStateRow(row: Record<string, unknown>): SecurityFindingStateRecord {
+    const base = {
+      id: String(row.id),
+      repoId: String(row.repo_id),
+      findingType: String(row.finding_type) as SecurityFindingType,
+      findingFingerprint: String(row.finding_fingerprint),
+      suppressionState: String(row.suppression_state) as SecuritySuppressionState,
+      reason: String(row.reason),
+      actor: String(row.actor),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+    if (row.expires_at != null) {
+      return { ...base, expiresAt: String(row.expires_at) };
+    }
+    return base;
+  }
+
+  // --- Repo memory embedding prepared statements ---
+  const upsertRepoMemoryEmbeddingStmt = db.prepare(`
+    INSERT INTO repo_memory_embeddings (
+      repository, head_sha, source_path, content_hash, embedding_json, created_at, updated_at
+    ) VALUES (
+      @repository, @headSha, @sourcePath, @contentHash, @embeddingJson, @createdAt, @updatedAt
+    )
+    ON CONFLICT(repository, head_sha, source_path) DO UPDATE SET
+      content_hash = excluded.content_hash,
+      embedding_json = excluded.embedding_json,
+      updated_at = excluded.updated_at
+  `);
+  const selectRepoMemoryEmbeddingStmt = db.prepare(`
+    SELECT * FROM repo_memory_embeddings
+    WHERE repository = @repository AND head_sha = @headSha AND source_path = @sourcePath
+    LIMIT 1
+  `);
+
+  function mapRepoMemoryEmbeddingRow(row: Record<string, unknown>): RepoMemoryEmbeddingRecord {
+    return {
+      repository: String(row.repository),
+      headSha: String(row.head_sha),
+      sourcePath: String(row.source_path),
+      contentHash: String(row.content_hash),
+      embeddingJson: String(row.embedding_json),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  // --- Co-change tracking prepared statements ---
+  const upsertCoChangeStmt = db.prepare(`
+    INSERT INTO repo_file_cochange (repository, source_path, target_path, score, updated_at)
+    VALUES (@repository, @sourcePath, @targetPath, 1, @updatedAt)
+    ON CONFLICT(repository, source_path, target_path) DO UPDATE SET
+      score = repo_file_cochange.score + 1,
+      updated_at = excluded.updated_at
+  `);
+  const selectCoChangeScoresStmt = db.prepare(`
+    SELECT target_path AS path, score
+    FROM repo_file_cochange
+    WHERE repository = @repository AND source_path = @sourcePath
+    ORDER BY score DESC, target_path ASC
+  `);
+  // Track event keys to prevent duplicate co-change recordings
+  const coChangeSeenKeys = new Set<string>();
+
+  // --- Tracked findings prepared statements (Dedup Task 4) ---
+  const insertTrackedFindingStmt = db.prepare(`
+    INSERT INTO tracked_findings (
+      id, repo_id, identity_composite, first_seen_run_id, last_seen_run_id,
+      current_state, created_at, updated_at
+    ) VALUES (
+      @id, @repoId, @identityComposite, @firstSeenRunId, @lastSeenRunId,
+      @currentState, @createdAt, @updatedAt
+    )
+  `);
+  const selectTrackedFindingByCompositeStmt = db.prepare(`
+    SELECT * FROM tracked_findings
+    WHERE repo_id = @repoId AND identity_composite = @identityComposite
+    LIMIT 1
+  `);
+  const selectTrackedFindingByIdStmt = db.prepare(`
+    SELECT * FROM tracked_findings WHERE id = ?
+  `);
+  const updateTrackedFindingStmt = db.prepare(`
+    UPDATE tracked_findings
+    SET last_seen_run_id = @lastSeenRunId,
+        current_state = @currentState,
+        updated_at = @updatedAt
+    WHERE id = @id
+  `);
+
+  // --- Finding observations prepared statements ---
+  const insertObservationStmt = db.prepare(`
+    INSERT INTO finding_observations (
+      id, tracked_finding_id, run_id, fingerprint, identity_json, outcome, observed_at
+    ) VALUES (
+      @id, @trackedFindingId, @runId, @fingerprint, @identityJson, @outcome, @observedAt
+    )
+  `);
+  const selectObservationByIdStmt = db.prepare(`
+    SELECT * FROM finding_observations WHERE id = ?
+  `);
+  const selectObservationsByRunStmt = db.prepare(`
+    SELECT * FROM finding_observations
+    WHERE run_id = @runId
+    ORDER BY observed_at ASC
+  `);
+
+  // --- Work units prepared statements ---
+  const insertWorkUnitStmt = db.prepare(`
+    INSERT INTO review_work_units (
+      id, repo_id, pr_number, trigger_source, work_unit_key, run_id, status, created_at
+    ) VALUES (
+      @id, @repoId, @prNumber, @triggerSource, @workUnitKey, @runId, @status, @createdAt
+    )
+  `);
+  const selectWorkUnitByKeyStmt = db.prepare(`
+    SELECT * FROM review_work_units WHERE work_unit_key = ?
+  `);
+  const updateWorkUnitStmt = db.prepare(`
+    UPDATE review_work_units
+    SET run_id = COALESCE(@runId, run_id),
+        status = COALESCE(@status, status)
+    WHERE work_unit_key = @workUnitKey
+  `);
+
+  // --- Last reviewed head lookup ---
+  const selectLastReviewedHeadStmt = db.prepare(`
+    SELECT head_sha FROM review_runs
+    WHERE repository = @repository
+      AND pull_request_number = @prNumber
+      AND status = 'completed'
+    ORDER BY created_at DESC, id DESC
+    LIMIT 1
+  `);
+
+  // --- Review run provenance update ---
+  const updateReviewRunProvenanceStmt = db.prepare(`
+    UPDATE review_runs
+    SET base_head_sha = COALESCE(@baseHeadSha, base_head_sha),
+        diff_mode = COALESCE(@diffMode, diff_mode),
+        diff_fallback_reason = COALESCE(@diffFallbackReason, diff_fallback_reason),
+        work_unit_key = COALESCE(@workUnitKey, work_unit_key),
+        updated_at = @updatedAt
+    WHERE id = @reviewRunId
+  `);
+
+  // --- Promotion workflow prepared statements (Task 10) ---
+  const promoteMemoryStmt = db.prepare(`
+    UPDATE review_learning_memories
+    SET lifecycle_state = 'approved', updated_at = @updatedAt
+    WHERE id = @memoryId AND lifecycle_state IN ('provisional', 'confirmed')
+  `);
+  const revokeMemoryStmt = db.prepare(`
+    UPDATE review_learning_memories
+    SET lifecycle_state = 'revoked', updated_at = @updatedAt
+    WHERE id = @memoryId
+  `);
+  const selectApprovedMemoriesStmt = db.prepare(`
+    SELECT * FROM review_learning_memories
+    WHERE repo_id = @repoId AND lifecycle_state = 'approved'
+    ORDER BY updated_at DESC
+  `);
+
+  // --- Publication projections prepared statements (Dedup Task 8) ---
+  const insertProjectionStmt = db.prepare(`
+    INSERT INTO publication_projections (
+      id, tracked_finding_id, review_run_id, comment_id, comment_type,
+      projection_key, status, created_at, updated_at
+    ) VALUES (
+      @id, @trackedFindingId, @reviewRunId, @commentId, @commentType,
+      @projectionKey, @status, @createdAt, @updatedAt
+    )
+  `);
+  const selectProjectionByIdStmt = db.prepare(`
+    SELECT * FROM publication_projections WHERE id = ?
+  `);
+  const selectActiveProjectionByFindingStmt = db.prepare(`
+    SELECT * FROM publication_projections
+    WHERE tracked_finding_id = @trackedFindingId AND status = 'active'
+    ORDER BY created_at DESC
+    LIMIT 1
+  `);
+  const selectProjectionsByRunStmt = db.prepare(`
+    SELECT * FROM publication_projections
+    WHERE review_run_id = @reviewRunId
+    ORDER BY created_at ASC
+  `);
+  const supersedeProjectionStmt = db.prepare(`
+    UPDATE publication_projections
+    SET status = 'superseded', updated_at = @updatedAt
+    WHERE id = @projectionId
+  `);
+  const selectTrackedFindingsByRepoStmt = db.prepare(`
+    SELECT * FROM tracked_findings
+    WHERE repo_id = @repoId
+    ORDER BY updated_at DESC
   `);
 
   return {
@@ -923,8 +1598,542 @@ export function createReviewStateStore(options: CreateReviewStateStoreOptions): 
       return { accepted, dismissed, byReason };
     },
 
+    // --- Governed memory methods ---
+
+    insertMemory(input) {
+      const timestamp = now().toISOString();
+      const id = input.id ?? `mem_${randomUUID()}`;
+      const evidenceCounts = input.evidenceCounts ?? { strong: 0, medium: 0, weak: 0 };
+
+      insertMemoryStmt.run({
+        id,
+        repoId: input.repoId,
+        kind: input.kind,
+        lifecycleState: input.lifecycleState ?? 'provisional',
+        evidenceStrength: input.evidenceStrength ?? 'weak',
+        content: input.content,
+        scope: input.scope ?? 'repo',
+        evidenceCountsJson: JSON.stringify(evidenceCounts),
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        expiresAt: input.expiresAt ?? null,
+      });
+
+      return rowToGovernedMemory(selectMemoryByIdStmt.get(id));
+    },
+
+    getMemoriesByRepo(repoId) {
+      return selectMemoriesByRepoStmt.all({ repoId }).map(rowToGovernedMemory);
+    },
+
+    updateMemoryState(memoryId, state, evidenceCounts) {
+      const existing = selectMemoryByIdStmt.get(memoryId) as Record<string, unknown> | undefined;
+      const currentCounts = existing?.evidence_counts_json
+        ? (JSON.parse(String(existing.evidence_counts_json)) as EvidenceCounts)
+        : { strong: 0, medium: 0, weak: 0 };
+
+      updateMemoryStateStmt.run({
+        memoryId,
+        lifecycleState: state,
+        evidenceCountsJson: JSON.stringify(evidenceCounts ?? currentCounts),
+        updatedAt: now().toISOString(),
+      });
+    },
+
+    updateMemoryEvidence(memoryId, update) {
+      updateMemoryEvidenceStmt.run({
+        memoryId,
+        lifecycleState: update.lifecycleState,
+        evidenceStrength: update.evidenceStrength,
+        evidenceCountsJson: JSON.stringify(update.evidenceCounts),
+        updatedAt: now().toISOString(),
+      });
+    },
+
+    insertSuppression(input) {
+      const timestamp = now().toISOString();
+      const id = input.id ?? `sup_${randomUUID()}`;
+
+      insertSuppressionStmt.run({
+        id,
+        repoId: input.repoId,
+        memoryId: input.memoryId ?? null,
+        reason: input.reason,
+        actor: input.actor ?? 'system',
+        scope: input.scope ?? 'finding',
+        status: input.status ?? 'active',
+        createdAt: timestamp,
+        expiresAt: input.expiresAt ?? null,
+        fingerprint: input.fingerprint ?? null,
+        pathPattern: input.pathPattern ?? null,
+        category: input.category ?? null,
+        title: input.title ?? null,
+      });
+
+      return rowToSuppression(selectSuppressionByIdStmt.get(id));
+    },
+
+    getActiveSuppressions(repoId) {
+      return selectActiveSuppressionsStmt.all({ repoId }).map(rowToSuppression);
+    },
+
+    insertExemplar(input) {
+      const timestamp = now().toISOString();
+      const id = input.id ?? `ex_${randomUUID()}`;
+
+      insertExemplarStmt.run({
+        id,
+        repoId: input.repoId,
+        memoryId: input.memoryId ?? null,
+        findingFingerprint: input.findingFingerprint ?? null,
+        outcome: input.outcome,
+        reviewRunId: input.reviewRunId ?? null,
+        createdAt: timestamp,
+      });
+
+      return rowToExemplar(selectExemplarByIdStmt.get(id));
+    },
+
+    getExemplarsByRepo(repoId) {
+      return selectExemplarsByRepoStmt.all({ repoId }).map(rowToExemplar);
+    },
+
+    // --- Exemplar upsert/update (Task 8) ---
+
+    upsertExemplar(input) {
+      const timestamp = now().toISOString();
+
+      // Check for existing exemplar with same fingerprint + run_id
+      const existing = selectExemplarByFingerprintAndRunStmt.get({
+        repoId: input.repoId,
+        findingFingerprint: input.findingFingerprint,
+        reviewRunId: input.reviewRunId,
+      }) as Record<string, unknown> | undefined;
+
+      if (existing) {
+        // Update existing exemplar
+        updateExemplarFieldsStmt.run({
+          id: String(existing.id),
+          outcome: input.outcome,
+          severity: input.severity ?? null,
+          category: input.category ?? null,
+          title: input.title ?? null,
+          path: input.path ?? null,
+          line: input.line ?? null,
+          bodyHash: input.bodyHash ?? null,
+          updatedAt: timestamp,
+        });
+        return rowToExemplar(selectExemplarByIdStmt.get(String(existing.id)));
+      }
+
+      // Insert new exemplar
+      const id = `ex_${randomUUID()}`;
+      insertExemplarFullStmt.run({
+        id,
+        repoId: input.repoId,
+        memoryId: null,
+        findingFingerprint: input.findingFingerprint,
+        outcome: input.outcome,
+        reviewRunId: input.reviewRunId,
+        severity: input.severity ?? null,
+        category: input.category ?? null,
+        title: input.title ?? null,
+        path: input.path ?? null,
+        line: input.line ?? null,
+        bodyHash: input.bodyHash ?? null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+
+      return rowToExemplar(selectExemplarByIdStmt.get(id));
+    },
+
+    updateExemplarOutcome(input) {
+      const existing = selectExemplarsByFingerprintStmt.get({
+        repoId: input.repoId,
+        findingFingerprint: input.findingFingerprint,
+      }) as Record<string, unknown> | undefined;
+
+      if (!existing) {
+        return null;
+      }
+
+      const timestamp = now().toISOString();
+      updateExemplarOutcomeStmt.run({
+        id: String(existing.id),
+        outcome: input.outcome,
+        feedbackActor: input.feedbackActor ?? null,
+        updatedAt: timestamp,
+      });
+
+      return rowToExemplar(selectExemplarByIdStmt.get(String(existing.id)));
+    },
+
+    // --- Dual-read fallback (Task 3) ---
+
+    getGovernedMemoriesWithFallback(repoId, installationId) {
+      // Try new governed memory table first
+      const newMemories = selectMemoriesByRepoStmt.all({ repoId }).map(rowToGovernedMemory);
+      if (newMemories.length > 0) {
+        return newMemories;
+      }
+
+      // Fallback: map repo_gotchas to GovernedMemory-compatible records
+      const gotchaRows = selectActiveGotchasStmt.all({
+        installationId,
+        repo: repoId,
+        now: now().toISOString(),
+      });
+      return gotchaRows.map(mapRepoGotcha).map(mapGotchaToGovernedMemory);
+    },
+
+    // --- Security finding state methods ---
+
+    upsertSecurityFindingState(input) {
+      const timestamp = now().toISOString();
+      const id = `sfs_${randomUUID()}`;
+
+      upsertSecurityFindingStateStmt.run({
+        id,
+        repoId: input.repoId,
+        findingType: input.findingType,
+        findingFingerprint: input.findingFingerprint,
+        suppressionState: input.suppressionState,
+        reason: input.reason,
+        actor: input.actor ?? 'system',
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        expiresAt: input.expiresAt ?? null,
+      });
+
+      const row = selectSecurityFindingStateStmt.get({
+        repoId: input.repoId,
+        findingType: input.findingType,
+        findingFingerprint: input.findingFingerprint,
+      }) as Record<string, unknown>;
+
+      return mapSecurityFindingStateRow(row);
+    },
+
+    getSecurityFindingState(repoId, findingType, findingFingerprint) {
+      const row = selectSecurityFindingStateStmt.get({
+        repoId,
+        findingType,
+        findingFingerprint,
+      }) as Record<string, unknown> | undefined;
+      return row ? mapSecurityFindingStateRow(row) : null;
+    },
+
+    getActiveSecurityStates(repoId, findingType) {
+      const rows = selectActiveSecurityStatesStmt.all({
+        repoId,
+        findingType,
+        now: now().toISOString(),
+      }) as Record<string, unknown>[];
+      return rows.map(mapSecurityFindingStateRow);
+    },
+
+    bulkCheckSecurityStates(repoId, findingType, fingerprints) {
+      const result = new Map<string, SecurityFindingStateRecord>();
+      for (const fp of fingerprints) {
+        const row = selectSecurityFindingStateStmt.get({
+          repoId,
+          findingType,
+          findingFingerprint: fp,
+        }) as Record<string, unknown> | undefined;
+        if (row) {
+          result.set(fp, mapSecurityFindingStateRow(row));
+        }
+      }
+      return result;
+    },
+
+    // --- Repo memory embedding cache methods ---
+
+    upsertRepoMemoryEmbedding(input) {
+      const timestamp = now().toISOString();
+      upsertRepoMemoryEmbeddingStmt.run({
+        repository: input.repository,
+        headSha: input.headSha,
+        sourcePath: input.sourcePath,
+        contentHash: input.contentHash,
+        embeddingJson: input.embeddingJson,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+
+      const row = selectRepoMemoryEmbeddingStmt.get({
+        repository: input.repository,
+        headSha: input.headSha,
+        sourcePath: input.sourcePath,
+      }) as Record<string, unknown>;
+
+      return mapRepoMemoryEmbeddingRow(row);
+    },
+
+    findRepoMemoryEmbedding(input) {
+      const row = selectRepoMemoryEmbeddingStmt.get({
+        repository: input.repository,
+        headSha: input.headSha,
+        sourcePath: input.sourcePath,
+      }) as Record<string, unknown> | undefined;
+      return row ? mapRepoMemoryEmbeddingRow(row) : null;
+    },
+
+    // --- Co-change tracking methods ---
+
+    recordRepoFileCoChangeSnapshot(input) {
+      if (input.eventKey) {
+        if (coChangeSeenKeys.has(input.eventKey)) return;
+        coChangeSeenKeys.add(input.eventKey);
+      }
+
+      const timestamp = now().toISOString();
+      const paths = input.paths;
+      for (let i = 0; i < paths.length; i++) {
+        for (let j = i + 1; j < paths.length; j++) {
+          const a = paths[i]!;
+          const b = paths[j]!;
+          upsertCoChangeStmt.run({
+            repository: input.repository,
+            sourcePath: a,
+            targetPath: b,
+            updatedAt: timestamp,
+          });
+          upsertCoChangeStmt.run({
+            repository: input.repository,
+            sourcePath: b,
+            targetPath: a,
+            updatedAt: timestamp,
+          });
+        }
+      }
+    },
+
+    listRepoFileCoChangeScores(input) {
+      const scoreMap = new Map<string, number>();
+      const pathSet = new Set(input.paths);
+
+      for (const sourcePath of input.paths) {
+        const rows = selectCoChangeScoresStmt.all({
+          repository: input.repository,
+          sourcePath,
+        }) as Array<{ path: string; score: number }>;
+
+        for (const row of rows) {
+          if (!pathSet.has(row.path)) {
+            scoreMap.set(row.path, (scoreMap.get(row.path) ?? 0) + row.score);
+          }
+        }
+      }
+
+      return [...scoreMap.entries()]
+        .map(([path, score]) => ({ path, score }))
+        .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+    },
+
+    // --- Promotion workflow methods (Task 10) ---
+
+    promoteMemory(memoryId, _actor, _reason) {
+      promoteMemoryStmt.run({
+        memoryId,
+        updatedAt: now().toISOString(),
+      });
+      return rowToGovernedMemory(selectMemoryByIdStmt.get(memoryId));
+    },
+
+    revokeMemory(memoryId, _actor, _reason) {
+      revokeMemoryStmt.run({
+        memoryId,
+        updatedAt: now().toISOString(),
+      });
+      return rowToGovernedMemory(selectMemoryByIdStmt.get(memoryId));
+    },
+
+    getApprovedMemories(repoId) {
+      return selectApprovedMemoriesStmt.all({ repoId }).map(rowToGovernedMemory);
+    },
+
     close() {
       db.close();
+    },
+
+    // --- Tracked finding methods (Dedup Task 4) ---
+
+    insertTrackedFinding(input) {
+      const timestamp = now().toISOString();
+      const id = `tf_${randomUUID()}`;
+
+      insertTrackedFindingStmt.run({
+        id,
+        repoId: input.repoId,
+        identityComposite: input.identityComposite,
+        firstSeenRunId: input.firstSeenRunId,
+        lastSeenRunId: input.lastSeenRunId,
+        currentState: input.currentState ?? 'active',
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+
+      return mapTrackedFindingRow(selectTrackedFindingByIdStmt.get(id) as Record<string, unknown>);
+    },
+
+    getTrackedFinding(repoId, identityComposite) {
+      const row = selectTrackedFindingByCompositeStmt.get({
+        repoId,
+        identityComposite,
+      }) as Record<string, unknown> | undefined;
+      return row ? mapTrackedFindingRow(row) : null;
+    },
+
+    updateTrackedFinding(id, update) {
+      const existing = selectTrackedFindingByIdStmt.get(id) as Record<string, unknown> | undefined;
+      if (!existing) return;
+
+      updateTrackedFindingStmt.run({
+        id,
+        lastSeenRunId: update.lastSeenRunId,
+        currentState: update.currentState ?? String(existing.current_state),
+        updatedAt: now().toISOString(),
+      });
+    },
+
+    insertObservation(input) {
+      const id = `obs_${randomUUID()}`;
+      const timestamp = now().toISOString();
+
+      insertObservationStmt.run({
+        id,
+        trackedFindingId: input.trackedFindingId,
+        runId: input.runId,
+        fingerprint: input.fingerprint ?? null,
+        identityJson: input.identityJson ?? null,
+        outcome: input.outcome ?? 'published',
+        observedAt: timestamp,
+      });
+
+      return mapFindingObservationRow(selectObservationByIdStmt.get(id) as Record<string, unknown>);
+    },
+
+    getObservationsByRun(runId) {
+      const rows = selectObservationsByRunStmt.all({ runId }) as Record<string, unknown>[];
+      return rows.map(mapFindingObservationRow);
+    },
+
+    insertWorkUnit(input) {
+      const timestamp = now().toISOString();
+      const id = `wu_${randomUUID()}`;
+
+      try {
+        insertWorkUnitStmt.run({
+          id,
+          repoId: input.repoId,
+          prNumber: input.prNumber,
+          triggerSource: input.triggerSource ?? 'automatic',
+          workUnitKey: input.workUnitKey,
+          runId: input.runId ?? null,
+          status: input.status ?? 'pending',
+          createdAt: timestamp,
+        });
+
+        return {
+          created: true,
+          record: mapWorkUnitRow(
+            selectWorkUnitByKeyStmt.get(input.workUnitKey) as Record<string, unknown>,
+          ),
+        };
+      } catch (error) {
+        if (isSqliteConstraintError(error)) {
+          const existing = mapWorkUnitRow(
+            selectWorkUnitByKeyStmt.get(input.workUnitKey) as Record<string, unknown>,
+          );
+          return { created: false, record: existing };
+        }
+        throw error;
+      }
+    },
+
+    getWorkUnit(workUnitKey) {
+      const row = selectWorkUnitByKeyStmt.get(workUnitKey) as Record<string, unknown> | undefined;
+      return row ? mapWorkUnitRow(row) : null;
+    },
+
+    updateWorkUnit(workUnitKey, update) {
+      updateWorkUnitStmt.run({
+        workUnitKey,
+        runId: update.runId ?? null,
+        status: update.status ?? null,
+      });
+    },
+
+    getLastReviewedHead(repoId, prNumber) {
+      const row = selectLastReviewedHeadStmt.get({
+        repository: repoId,
+        prNumber,
+      }) as Record<string, unknown> | undefined;
+      return row ? String(row.head_sha) : null;
+    },
+
+    updateReviewRunProvenance(reviewRunId, input) {
+      updateReviewRunProvenanceStmt.run({
+        reviewRunId,
+        baseHeadSha: input.baseHeadSha ?? null,
+        diffMode: input.diffMode ?? null,
+        diffFallbackReason: input.diffFallbackReason ?? null,
+        workUnitKey: input.workUnitKey ?? null,
+        updatedAt: now().toISOString(),
+      });
+    },
+
+    // --- Publication projection methods (Dedup Task 8) ---
+
+    insertProjection(input) {
+      const timestamp = now().toISOString();
+      const id = `proj_${randomUUID()}`;
+
+      insertProjectionStmt.run({
+        id,
+        trackedFindingId: input.trackedFindingId,
+        reviewRunId: input.reviewRunId,
+        commentId: input.commentId ?? null,
+        commentType: input.commentType,
+        projectionKey: input.projectionKey,
+        status: input.status ?? 'active',
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+
+      return mapPublicationProjectionRow(
+        selectProjectionByIdStmt.get(id) as Record<string, unknown>,
+      );
+    },
+
+    getActiveProjection(trackedFindingId) {
+      const row = selectActiveProjectionByFindingStmt.get({
+        trackedFindingId,
+      }) as Record<string, unknown> | undefined;
+      return row ? mapPublicationProjectionRow(row) : null;
+    },
+
+    getProjectionsByRun(reviewRunId) {
+      const rows = selectProjectionsByRunStmt.all({
+        reviewRunId,
+      }) as Record<string, unknown>[];
+      return rows.map(mapPublicationProjectionRow);
+    },
+
+    supersedeProjection(projectionId) {
+      supersedeProjectionStmt.run({
+        projectionId,
+        updatedAt: now().toISOString(),
+      });
+    },
+
+    getTrackedFindingsByRepo(repoId) {
+      const rows = selectTrackedFindingsByRepoStmt.all({
+        repoId,
+      }) as Record<string, unknown>[];
+      return rows.map(mapTrackedFindingRow);
     },
   };
 }

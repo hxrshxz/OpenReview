@@ -5,7 +5,6 @@ import {
   reviewFindingSchema,
   reviewResultSchema,
   reviewRequestSchema,
-  parseReviewResult,
 } from '../../src/review/schema.js';
 import { createConsensusReviewEngine } from '../../src/review/consensus-engine.js';
 import type { ReviewEngine, ReviewResult, ReviewFinding } from '../../src/review/review-engine.js';
@@ -13,6 +12,7 @@ import { severityRank } from '../../src/review/review-engine.js';
 import { createInlineFindingPublisher } from '../../src/github/inline-publisher.js';
 import { renderLocalReviewResult } from '../../src/cli/output-renderer.js';
 import { REVIEW_OUTPUT_CONTRACT } from '../../src/review/prompt.js';
+import { runReviewPipeline } from '../../src/review/review-pipeline.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -817,5 +817,991 @@ describe('Group 8: prompt contract', () => {
     expect(REVIEW_OUTPUT_CONTRACT).toContain('totalDeletions');
     expect(REVIEW_OUTPUT_CONTRACT).toContain('concernCount');
     expect(REVIEW_OUTPUT_CONTRACT).toContain('verdict');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Group 9: verifier-stage reflection pipeline
+// ---------------------------------------------------------------------------
+
+describe('Group 9: verifier-stage reflection pipeline', () => {
+  it('drops unsupported findings before the quality filter runs', async () => {
+    const reviewEngine = createMockEngine([
+      makeResult({
+        findings: [
+          makeFinding({
+            path: 'src/app.ts',
+            line: 10,
+            severity: 'high',
+            confidence: 'high',
+            title: 'Unsupported claim',
+            body: 'This issue is not actually present in the diff.',
+          }),
+          makeFinding({
+            path: 'src/app.ts',
+            line: 20,
+            severity: 'high',
+            confidence: 'high',
+            title: 'Supported claim',
+            body: 'The changed branch can dereference undefined input.',
+          }),
+        ],
+      }),
+    ]);
+
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      {
+        reviewEngine,
+        reflectionLLMCall: vi.fn().mockResolvedValue(
+          JSON.stringify([
+            { index: 0, outcome: 'unsupported' },
+            { index: 1, outcome: 'supported' },
+          ]),
+        ),
+        maxFindings: 10,
+      },
+    );
+
+    expect(result.result.findings.map((finding) => finding.title)).toEqual(['Supported claim']);
+    expect(result.reflectionDiagnostics).toEqual({
+      dropped: 1,
+      diagnostics: expect.arrayContaining([
+        'Parsed 2 verifier outcome(s) from reflection response.',
+        'Dropped 1 finding(s) based on verifier outcome.',
+      ]),
+    });
+    expect(result.filterBreakdown?.total).toBe(0);
+  });
+
+  it('keeps insufficient_evidence findings in reflection but still subjects them to later quality filtering', async () => {
+    const reviewEngine = createMockEngine([
+      makeResult({
+        findings: [
+          makeFinding({
+            path: 'src/app.ts',
+            line: 10,
+            severity: 'high',
+            confidence: 'high',
+            title: 'Supported claim',
+            body: 'The changed branch can dereference undefined input.',
+          }),
+          makeFinding({
+            path: 'src/app.ts',
+            line: 20,
+            severity: 'medium',
+            confidence: 'high',
+            title: 'Needs more evidence',
+            body: 'This might be a problem, but the diff alone is inconclusive.',
+          }),
+        ],
+      }),
+    ]);
+
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      {
+        reviewEngine,
+        reflectionLLMCall: vi.fn().mockResolvedValue(
+          JSON.stringify([
+            {
+              index: 0,
+              outcome: 'supported',
+              reason: 'Changed branch dereferences nullable value',
+              evidence: 'user.profile.name',
+            },
+            {
+              index: 1,
+              outcome: 'insufficient_evidence',
+              reason: 'The diff does not include the failing caller path',
+              evidence: 'Only the success case is changed',
+            },
+          ]),
+        ),
+        maxFindings: 10,
+      },
+    );
+
+    expect(result.result.findings.map((finding) => finding.title)).toEqual([
+      'Supported claim',
+      'Needs more evidence',
+    ]);
+    expect(result.reflectionDiagnostics).toEqual({
+      dropped: 0,
+      diagnostics: expect.arrayContaining([
+        'Parsed 2 verifier outcome(s) from reflection response.',
+        'Verifier outcome summary: 1 supported, 0 unsupported, 1 insufficient_evidence.',
+        'Finding 1 verifier insufficient_evidence: The diff does not include the failing caller path | evidence: Only the success case is changed',
+      ]),
+    });
+    expect(result.verifierFindings).toEqual([
+      {
+        finding: result.result.findings[0],
+        outcome: 'supported',
+        reason: 'Changed branch dereferences nullable value',
+        evidence: 'user.profile.name',
+      },
+      {
+        finding: result.result.findings[1],
+        outcome: 'insufficient_evidence',
+        reason: 'The diff does not include the failing caller path',
+        evidence: 'Only the success case is changed',
+      },
+    ]);
+    expect(result.filterBreakdown?.confidence).toBe(0);
+  });
+
+  it('preserves findings unchanged when the verifier call fails', async () => {
+    const reviewEngine = createMockEngine([
+      makeResult({
+        findings: [
+          makeFinding({
+            path: 'src/app.ts',
+            line: 10,
+            severity: 'high',
+            confidence: 'high',
+            title: 'First claim',
+            body: 'This issue is present.',
+          }),
+          makeFinding({
+            path: 'src/app.ts',
+            line: 20,
+            severity: 'high',
+            confidence: 'high',
+            title: 'Second claim',
+            body: 'This issue is also present.',
+          }),
+        ],
+      }),
+    ]);
+
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      {
+        reviewEngine,
+        reflectionLLMCall: vi.fn().mockRejectedValue(new Error('verifier offline')),
+        maxFindings: 10,
+      },
+    );
+
+    expect(result.result.findings.map((finding) => finding.title)).toEqual([
+      'First claim',
+      'Second claim',
+    ]);
+    expect(result.reflectionDiagnostics).toEqual({
+      dropped: 0,
+      diagnostics: [
+        'Reflection LLM call failed: verifier offline. Returning all findings unchanged.',
+      ],
+    });
+    expect(result.result.diagnostics?.warnings).toContain(
+      'Reflection LLM call failed: verifier offline. Returning all findings unchanged.',
+    );
+  });
+
+  it('preserves all findings on verifier failure even when maxFindings is lower', async () => {
+    const reviewEngine = createMockEngine([
+      makeResult({
+        findings: [
+          makeFinding({
+            path: 'src/app.ts',
+            line: 10,
+            severity: 'high',
+            confidence: 'high',
+            title: 'First claim',
+            body: 'This issue is present.',
+          }),
+          makeFinding({
+            path: 'src/app.ts',
+            line: 20,
+            severity: 'high',
+            confidence: 'high',
+            title: 'Second claim',
+            body: 'This issue is also present.',
+          }),
+          makeFinding({
+            path: 'src/app.ts',
+            line: 30,
+            severity: 'high',
+            confidence: 'high',
+            title: 'Third claim',
+            body: 'This issue is still present.',
+          }),
+        ],
+      }),
+    ]);
+
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      {
+        reviewEngine,
+        reflectionLLMCall: vi.fn().mockRejectedValue(new Error('verifier offline')),
+        maxFindings: 2,
+      },
+    );
+
+    expect(result.result.findings.map((finding) => finding.title)).toEqual([
+      'First claim',
+      'Second claim',
+      'Third claim',
+    ]);
+    expect(result.reflectionDiagnostics).toEqual({
+      dropped: 0,
+      diagnostics: [
+        'Reflection LLM call failed: verifier offline. Returning all findings unchanged.',
+      ],
+    });
+  });
+
+  it('treats partial verifier responses as soft failure and preserves findings', async () => {
+    const reviewEngine = createMockEngine([
+      makeResult({
+        findings: [
+          makeFinding({
+            path: 'src/app.ts',
+            line: 10,
+            severity: 'high',
+            confidence: 'high',
+            title: 'First claim',
+            body: 'This issue is present.',
+          }),
+          makeFinding({
+            path: 'src/app.ts',
+            line: 20,
+            severity: 'high',
+            confidence: 'high',
+            title: 'Second claim',
+            body: 'This issue is also present.',
+          }),
+          makeFinding({
+            path: 'src/app.ts',
+            line: 30,
+            severity: 'high',
+            confidence: 'high',
+            title: 'Third claim',
+            body: 'This issue is still present.',
+          }),
+        ],
+      }),
+    ]);
+
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      {
+        reviewEngine,
+        reflectionLLMCall: vi.fn().mockResolvedValue(
+          JSON.stringify([
+            { index: 0, outcome: 'supported' },
+            { index: 2, outcome: 'unsupported' },
+          ]),
+        ),
+        maxFindings: 10,
+      },
+    );
+
+    expect(result.result.findings.map((finding) => finding.title)).toEqual([
+      'First claim',
+      'Second claim',
+      'Third claim',
+    ]);
+    expect(result.reflectionDiagnostics).toEqual({
+      dropped: 0,
+      diagnostics: [
+        'Failed to parse verifier outcomes from LLM response. Returning all findings unchanged.',
+      ],
+    });
+    expect(result.result.diagnostics?.warnings).toContain(
+      'Failed to parse verifier outcomes from LLM response. Returning all findings unchanged.',
+    );
+  });
+
+  it('treats score-only verifier responses as malformed output and preserves findings', async () => {
+    const reviewEngine = createMockEngine([
+      makeResult({
+        findings: [
+          makeFinding({
+            path: 'src/app.ts',
+            line: 10,
+            severity: 'high',
+            confidence: 'high',
+            title: 'First claim',
+            body: 'This issue is present.',
+          }),
+          makeFinding({
+            path: 'src/app.ts',
+            line: 20,
+            severity: 'high',
+            confidence: 'high',
+            title: 'Second claim',
+            body: 'This issue is also present.',
+          }),
+        ],
+      }),
+    ]);
+
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      {
+        reviewEngine,
+        reflectionLLMCall: vi.fn().mockResolvedValue(
+          JSON.stringify([
+            { index: 0, score: 9 },
+            { index: 1, score: 1 },
+          ]),
+        ),
+        maxFindings: 10,
+      },
+    );
+
+    expect(result.result.findings.map((finding) => finding.title)).toEqual([
+      'First claim',
+      'Second claim',
+    ]);
+    expect(result.reflectionDiagnostics).toEqual({
+      dropped: 0,
+      diagnostics: [
+        'Failed to parse verifier outcomes from LLM response. Returning all findings unchanged.',
+      ],
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Group 10: PipelineDiagnostics contract
+// ---------------------------------------------------------------------------
+
+describe('Group 10: PipelineDiagnostics populated by pipeline', () => {
+  it('diagnostics are populated with verifier outcome counts when verifier runs', async () => {
+    const reviewEngine = createMockEngine([
+      makeResult({
+        findings: [
+          makeFinding({
+            path: 'src/app.ts',
+            line: 10,
+            severity: 'high',
+            confidence: 'high',
+            title: 'First issue',
+            body: 'First body.',
+          }),
+          makeFinding({
+            path: 'src/app.ts',
+            line: 20,
+            severity: 'high',
+            confidence: 'high',
+            title: 'Second issue',
+            body: 'Second body.',
+          }),
+          makeFinding({
+            path: 'src/app.ts',
+            line: 30,
+            severity: 'high',
+            confidence: 'high',
+            title: 'Third issue',
+            body: 'Third body.',
+          }),
+        ],
+      }),
+    ]);
+
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      {
+        reviewEngine,
+        reflectionLLMCall: vi.fn().mockResolvedValue(
+          JSON.stringify([
+            { index: 0, outcome: 'supported' },
+            { index: 1, outcome: 'unsupported' },
+            { index: 2, outcome: 'insufficient_evidence' },
+          ]),
+        ),
+        maxFindings: 10,
+      },
+    );
+
+    expect(result.diagnostics).toBeDefined();
+    expect(result.diagnostics!.verifierOutcomes).toEqual({
+      supported: 1,
+      unsupported: 0, // unsupported findings are dropped before verifierFindings
+      skipped: 1,
+      error: 0,
+    });
+  });
+
+  it('suppression breakdown counts match actual filter and verifier decisions', async () => {
+    const findings = [
+      makeFinding({
+        path: 'src/app.ts',
+        line: 10,
+        severity: 'high',
+        confidence: 'high',
+        title: 'Real bug',
+        body: 'A real bug in the code.',
+      }),
+      makeFinding({
+        path: 'src/app.ts',
+        line: 20,
+        severity: 'high',
+        confidence: 'high',
+        title: 'Hallucinated',
+        body: 'Not supported by the diff.',
+      }),
+    ];
+
+    const reviewEngine = createMockEngine([makeResult({ findings })]);
+
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      {
+        reviewEngine,
+        reflectionLLMCall: vi.fn().mockResolvedValue(
+          JSON.stringify([
+            { index: 0, outcome: 'supported' },
+            { index: 1, outcome: 'unsupported' },
+          ]),
+        ),
+        maxFindings: 10,
+      },
+    );
+
+    expect(result.diagnostics).toBeDefined();
+    expect(result.diagnostics!.suppressionBreakdown.reflection).toBe(1);
+  });
+
+  it('publication budget tracks total, selected, and overflow', async () => {
+    const findings = Array.from({ length: 12 }, (_, i) =>
+      makeFinding({
+        path: `src/file${i}.ts`,
+        line: i + 1,
+        severity: 'medium',
+        confidence: 'high',
+        title: `Finding ${i}`,
+        body: `Body ${i}.`,
+      }),
+    );
+
+    const reviewEngine = createMockEngine([makeResult({ findings })]);
+
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      {
+        reviewEngine,
+        maxFindings: 5,
+      },
+    );
+
+    expect(result.diagnostics).toBeDefined();
+    const budget = result.diagnostics!.publicationBudget;
+    expect(budget.total).toBe(12);
+    expect(budget.selected).toBeLessThanOrEqual(5);
+    expect(budget.overflow).toBeGreaterThanOrEqual(0);
+    expect(
+      budget.selected + budget.overflow + (result.filterBreakdown?.total ?? 0),
+    ).toBeLessThanOrEqual(budget.total);
+  });
+
+  it('diagnostics are present but optional — pipeline works without verifier', async () => {
+    const reviewEngine = createMockEngine([
+      makeResult({
+        findings: [
+          makeFinding({
+            path: 'src/app.ts',
+            line: 10,
+            severity: 'high',
+            confidence: 'high',
+            title: 'Simple finding',
+            body: 'A simple finding body.',
+          }),
+        ],
+      }),
+    ]);
+
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      { reviewEngine, maxFindings: 10 },
+    );
+
+    // Pipeline should still succeed and return diagnostics even without verifier
+    expect(result.result.findings).toHaveLength(1);
+    expect(result.diagnostics).toBeDefined();
+    expect(result.diagnostics!.verifierOutcomes).toEqual({
+      supported: 0,
+      unsupported: 0,
+      skipped: 0,
+      error: 0,
+    });
+  });
+
+  it('overflowSummary is set when findings exceed publication budget after filtering', async () => {
+    // Create many medium findings that will survive quality filter but exceed maxFindings
+    const findings = Array.from({ length: 10 }, (_, i) =>
+      makeFinding({
+        path: `src/file${i}.ts`,
+        line: i + 1,
+        severity: 'high',
+        confidence: 'high',
+        title: `Critical finding ${i}`,
+        body: `Important bug ${i}.`,
+      }),
+    );
+
+    const reviewEngine = createMockEngine([makeResult({ findings })]);
+
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      { reviewEngine, maxFindings: 3 },
+    );
+
+    expect(result.diagnostics).toBeDefined();
+    if (result.diagnostics!.publicationBudget.overflow > 0) {
+      expect(result.diagnostics!.overflowSummary).toBeDefined();
+      expect(result.diagnostics!.overflowSummary).toContain('exceeded the publication budget');
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Group 11: CLI renderer renders budget plan and overflow
+// ---------------------------------------------------------------------------
+
+describe('Group 11: CLI renderer with budget plan', () => {
+  it('shows "Published N findings (M overflow)" header when budget plan is present', () => {
+    const selected = [
+      makeFinding({ path: 'a.ts', line: 1, severity: 'high', title: 'Bug A', body: 'body A' }),
+      makeFinding({ path: 'b.ts', line: 2, severity: 'medium', title: 'Bug B', body: 'body B' }),
+    ];
+    const overflow = [
+      makeFinding({ path: 'c.ts', line: 3, severity: 'low', title: 'Bug C', body: 'body C' }),
+    ];
+    const result = makeResult({ findings: selected });
+
+    const output = renderLocalReviewResult(result, {
+      budgetPlan: {
+        softBudget: 3,
+        hardMax: 12,
+        selected,
+        overflow,
+        overflowSummary: '1 additional finding(s) available: 1 low',
+      },
+    });
+    const plain = stripAnsi(output);
+
+    expect(plain).toContain('Published 2 findings (1 overflow)');
+  });
+
+  it('shows overflow section with summary when overflow findings exist', () => {
+    const selected = [
+      makeFinding({ path: 'a.ts', line: 1, severity: 'high', title: 'Bug A', body: 'body A' }),
+    ];
+    const overflow = [
+      makeFinding({ path: 'b.ts', line: 2, severity: 'medium', title: 'Bug B', body: 'body B' }),
+      makeFinding({ path: 'c.ts', line: 3, severity: 'low', title: 'Bug C', body: 'body C' }),
+    ];
+    const result = makeResult({ findings: selected });
+
+    const output = renderLocalReviewResult(result, {
+      budgetPlan: {
+        softBudget: 3,
+        hardMax: 12,
+        selected,
+        overflow,
+        overflowSummary: '2 additional finding(s) available: 1 medium, 1 low',
+      },
+    });
+    const plain = stripAnsi(output);
+
+    expect(plain).toContain('Overflow');
+    expect(plain).toContain('2 additional finding(s) available: 1 medium, 1 low');
+  });
+
+  it('shows pipeline diagnostics in verbose mode', () => {
+    const result = makeResult({
+      findings: [
+        makeFinding({ path: 'a.ts', line: 1, severity: 'high', title: 'Bug A', body: 'body A' }),
+      ],
+    });
+
+    const output = renderLocalReviewResult(result, {
+      verbose: true,
+      pipelineDiagnostics: {
+        verifierOutcomes: { supported: 1, unsupported: 0, skipped: 0, error: 0 },
+        suppressionBreakdown: {
+          blocklist: 0,
+          qualityFilter: 1,
+          actionability_gate: 0,
+          evidence_gate: 0,
+          reflection: 0,
+          dedup: 0,
+          historical: 0,
+          reranker: 0,
+        },
+        publicationBudget: { total: 2, selected: 1, overflow: 1 },
+        overflowSummary: '1 finding exceeded the publication budget',
+      },
+    });
+    const plain = stripAnsi(output);
+
+    expect(plain).toContain('Pipeline Diagnostics:');
+    expect(plain).toContain('verifier: 1 supported');
+    expect(plain).toContain('budget: total=2, selected=1, overflow=1');
+  });
+
+  it('backward compat: renders correctly without budget plan or pipeline diagnostics', () => {
+    const result = makeResult({
+      findings: [
+        makeFinding({ path: 'a.ts', line: 1, severity: 'high', title: 'Bug A', body: 'body A' }),
+      ],
+    });
+
+    const output = renderLocalReviewResult(result);
+    const plain = stripAnsi(output);
+
+    expect(plain).toContain('Bug A');
+    expect(plain).not.toContain('Published');
+    expect(plain).not.toContain('Overflow');
+    expect(plain).not.toContain('Pipeline Diagnostics');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Group 12: Inline publisher uses budget plan
+// ---------------------------------------------------------------------------
+
+describe('Group 12: inline publisher with budget plan', () => {
+  it('publishes only selected findings when budget plan is present', async () => {
+    const client = createMockInlineClient();
+    const publisher = createInlineFindingPublisher({ client });
+
+    const selected: ReviewFinding[] = [
+      makeFinding({
+        path: 'src/foo.ts',
+        line: 1,
+        severity: 'critical',
+        title: 'Critical issue',
+        body: 'Critical body',
+      }),
+    ];
+    const overflow: ReviewFinding[] = [
+      makeFinding({
+        path: 'src/foo.ts',
+        line: 2,
+        severity: 'low',
+        title: 'Low issue',
+        body: 'Low body',
+      }),
+      makeFinding({
+        path: 'src/foo.ts',
+        line: 3,
+        severity: 'medium',
+        title: 'Medium issue',
+        body: 'Medium body',
+      }),
+    ];
+
+    const allFindings = [...selected, ...overflow];
+
+    await publisher.publish({
+      repository: minimalRequest.repository,
+      pullRequestNumber: minimalRequest.pullRequestNumber,
+      headSha: minimalRequest.headSha,
+      reviewRequest: minimalRequest as any,
+      reviewResult: makeResult({ findings: allFindings }),
+      budgetPlan: {
+        softBudget: 3,
+        hardMax: 12,
+        selected,
+        overflow,
+        overflowSummary: '2 additional finding(s) available: 1 medium, 1 low',
+      },
+    });
+
+    // Only 1 comment should be published (the selected finding)
+    expect(client.createReviewComment).toHaveBeenCalledTimes(1);
+    const calls = client.createReviewComment.mock.calls;
+    expect(calls[0]![0].body).toContain('CRITICAL');
+  });
+
+  it('falls back to full findings list when no budget plan is present', async () => {
+    const client = createMockInlineClient();
+    const publisher = createInlineFindingPublisher({ client });
+
+    const allFindings: ReviewFinding[] = [
+      makeFinding({
+        path: 'src/foo.ts',
+        line: 1,
+        severity: 'critical',
+        title: 'Critical issue',
+        body: 'Critical body',
+      }),
+      makeFinding({
+        path: 'src/foo.ts',
+        line: 2,
+        severity: 'low',
+        title: 'Low issue',
+        body: 'Low body',
+      }),
+    ];
+
+    await publisher.publish({
+      repository: minimalRequest.repository,
+      pullRequestNumber: minimalRequest.pullRequestNumber,
+      headSha: minimalRequest.headSha,
+      reviewRequest: minimalRequest as any,
+      reviewResult: makeResult({ findings: allFindings }),
+    });
+
+    // All findings published since no budget plan
+    expect(client.createReviewComment).toHaveBeenCalledTimes(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Group 13: Compatibility boundary verification (Task 11)
+// ---------------------------------------------------------------------------
+
+describe('Group 13: compatibility boundary verification', () => {
+  it('pipeline suppression stages produce correct breakdown counts', async () => {
+    const findings = [
+      // This will survive all stages
+      makeFinding({
+        path: 'src/foo.ts',
+        line: 1,
+        severity: 'high',
+        confidence: 'high',
+        title: 'Real bug',
+        body: 'A real `bug` in the changed code.',
+      }),
+      // This will be dropped by verifier as unsupported
+      makeFinding({
+        path: 'src/bar.ts',
+        line: 5,
+        severity: 'high',
+        confidence: 'high',
+        title: 'Hallucinated',
+        body: 'This issue is not present.',
+      }),
+      // This is low-severity and low-confidence — should be filtered by quality threshold
+      makeFinding({
+        path: 'src/baz.ts',
+        line: 10,
+        severity: 'nit',
+        confidence: 'low',
+        title: 'Consider renaming',
+        body: 'Consider renaming this variable.',
+      }),
+    ];
+
+    const reviewEngine = createMockEngine([makeResult({ findings })]);
+
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      {
+        reviewEngine,
+        reflectionLLMCall: vi.fn().mockResolvedValue(
+          JSON.stringify([
+            { index: 0, outcome: 'supported' },
+            { index: 1, outcome: 'unsupported' },
+            { index: 2, outcome: 'supported' },
+          ]),
+        ),
+        maxFindings: 10,
+      },
+    );
+
+    expect(result.diagnostics).toBeDefined();
+    const diag = result.diagnostics!;
+
+    // Verify verifier dropped one
+    expect(diag.suppressionBreakdown.reflection).toBe(1);
+
+    // The total suppressed count should match
+    const totalSuppressed =
+      diag.suppressionBreakdown.blocklist +
+      diag.suppressionBreakdown.qualityFilter +
+      diag.suppressionBreakdown.actionability_gate +
+      diag.suppressionBreakdown.evidence_gate +
+      diag.suppressionBreakdown.reflection +
+      diag.suppressionBreakdown.dedup +
+      diag.suppressionBreakdown.historical;
+
+    // At least 1 suppressed (the unsupported one), possibly more from quality filter
+    expect(totalSuppressed).toBeGreaterThanOrEqual(1);
+
+    // Budget counts should be consistent
+    // Note: budget.total counts findings entering the pipeline before quality filtering,
+    // while selected + overflow counts findings that survived the quality filter.
+    // Quality-filtered findings are tracked separately in suppressionBreakdown.
+    const budget = diag.publicationBudget;
+    expect(budget.total).toBeLessThanOrEqual(findings.length);
+    expect(budget.selected).toBeGreaterThanOrEqual(0);
+    expect(budget.overflow).toBeGreaterThanOrEqual(0);
+    expect(budget.selected + budget.overflow).toBeLessThanOrEqual(budget.total);
+  });
+
+  it('pipeline works end-to-end without verifier and produces valid diagnostics', async () => {
+    const findings = [
+      makeFinding({
+        path: 'src/foo.ts',
+        line: 1,
+        severity: 'high',
+        confidence: 'high',
+        title: 'Bug in code',
+        body: 'A clear `bug` in the changed function.',
+      }),
+    ];
+
+    const reviewEngine = createMockEngine([makeResult({ findings })]);
+
+    // No reflectionLLMCall — verifier does not run
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      { reviewEngine, maxFindings: 10 },
+    );
+
+    // Result is valid
+    expect(result.result.findings).toHaveLength(1);
+    expect(result.result.outcome).toBe('success');
+
+    // Diagnostics are still present
+    expect(result.diagnostics).toBeDefined();
+    expect(result.diagnostics!.verifierOutcomes.supported).toBe(0);
+    expect(result.diagnostics!.verifierOutcomes.unsupported).toBe(0);
+
+    // All suppression counts should be zero
+    expect(result.diagnostics!.suppressionBreakdown.reflection).toBe(0);
+  });
+
+  it('pipeline result is backward-compatible: filterBreakdown matches suppression', async () => {
+    const findings = Array.from({ length: 5 }, (_, i) =>
+      makeFinding({
+        path: `src/file${i}.ts`,
+        line: i + 1,
+        severity: 'medium',
+        confidence: 'high',
+        title: `Finding ${i}`,
+        body: `Body ${i}.`,
+      }),
+    );
+
+    const reviewEngine = createMockEngine([makeResult({ findings })]);
+
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      { reviewEngine, maxFindings: 3 },
+    );
+
+    // filterBreakdown (legacy) and diagnostics (new) should both be present
+    expect(result.filterBreakdown).toBeDefined();
+    expect(result.diagnostics).toBeDefined();
+
+    // filterBreakdown.total should reflect quality-filter decisions
+    const fb = result.filterBreakdown!;
+    expect(fb.total).toBe(
+      fb.confidence + fb.noise + (fb.actionability ?? 0) + (fb.evidence ?? 0) + fb.severity,
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Group 14: Reranker live integration in pipeline
+// ---------------------------------------------------------------------------
+
+describe('Group 14: reranker affects pipeline output ordering', () => {
+  it('reranker reorders findings when governed memory suppressions are present on the request', async () => {
+    const findings = [
+      makeFinding({
+        path: 'src/foo.ts',
+        line: 10,
+        severity: 'high',
+        confidence: 'high',
+        title: 'Missing null check',
+        body: 'The user object may be null here.',
+      }),
+      makeFinding({
+        path: 'src/bar.ts',
+        line: 20,
+        severity: 'high',
+        confidence: 'high',
+        title: 'Suppressed finding title',
+        body: 'This finding should be demoted by the reranker.',
+      }),
+    ];
+
+    const reviewEngine = createMockEngine([makeResult({ findings })]);
+
+    // Build a request with governed memory that has an active finding-scope suppression
+    const requestWithGovernedMemory = {
+      ...minimalRequest,
+      governedMemoryContext: {
+        staticRules: ['Always check nulls'],
+        learnedGuidance: [],
+        activeSuppressions: [
+          {
+            id: 'sup-1',
+            repoId: 'test/repo',
+            reason: 'known false positive',
+            actor: 'maintainer',
+            scope: 'finding' as const,
+            status: 'active' as const,
+            createdAt: '2026-04-01T00:00:00Z',
+            title: 'Suppressed finding title',
+          },
+        ],
+        diagnostics: {
+          totalMemories: 1,
+          activeSuppressions: 1,
+          staleMemories: 0,
+          contradictions: 0,
+        },
+      },
+    };
+
+    const result = await runReviewPipeline(
+      { request: requestWithGovernedMemory },
+      { reviewEngine, maxFindings: 10 },
+    );
+
+    // The suppressed finding should be removed or sorted after the non-suppressed finding
+    // because the reranker marks it as suppressed via exact finding-scope suppression
+    const titles = result.result.findings.map((f) => f.title);
+    expect(titles).toContain('Missing null check');
+
+    // The suppression breakdown should record the reranker suppression
+    expect(result.diagnostics).toBeDefined();
+    expect(result.diagnostics!.suppressionBreakdown).toBeDefined();
+    // Reranker should have suppressed at least one finding
+    expect(result.diagnostics!.suppressionBreakdown.reranker).toBeGreaterThanOrEqual(1);
+  });
+
+  it('reranker gracefully handles absent governed memory — no crash, findings unchanged', async () => {
+    const findings = [
+      makeFinding({
+        path: 'src/foo.ts',
+        line: 10,
+        severity: 'high',
+        confidence: 'high',
+        title: 'Bug A',
+        body: 'Real bug.',
+      }),
+      makeFinding({
+        path: 'src/bar.ts',
+        line: 20,
+        severity: 'medium',
+        confidence: 'high',
+        title: 'Bug B',
+        body: 'Another bug.',
+      }),
+    ];
+
+    const reviewEngine = createMockEngine([makeResult({ findings })]);
+
+    // No governed memory on request
+    const result = await runReviewPipeline(
+      { request: minimalRequest },
+      { reviewEngine, maxFindings: 10 },
+    );
+
+    // Pipeline should work fine without governed memory
+    expect(result.result.findings.length).toBeGreaterThanOrEqual(1);
+    expect(result.diagnostics).toBeDefined();
   });
 });

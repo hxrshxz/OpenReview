@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { loadEnv } from '../../src/config/env.js';
 import { createReviewProviderFromEnv } from '../../src/review/provider-factory.js';
 import { buildReviewPrompt } from '../../src/review/prompt.js';
+import { compileOpenAIJsonSchema } from '../../src/review/output-contract.js';
 import type { ReviewRequest } from '../../src/review/review-engine.js';
 import { makeTestEnv } from '../support/env.js';
 
@@ -141,6 +142,177 @@ describe('provider factory contracts', () => {
       authorization: `Bearer ${env.OPENAI_COMPAT_API_KEY}`,
       'content-type': 'application/json',
     });
+
+    const body = JSON.parse(String(requestInit?.body)) as {
+      model: string;
+      temperature: number;
+      messages: Array<{ role: string; content: string }>;
+      response_format?: {
+        type: string;
+        json_schema: unknown;
+      };
+    };
+
+    expect(body.model).toBe(env.OPENAI_COMPAT_MODEL);
+    expect(body.temperature).toBe(0);
+    expect(body.response_format).toEqual({
+      type: 'json_schema',
+      json_schema: compileOpenAIJsonSchema(),
+    });
+  });
+
+  it('falls back to the compact prompt contract when structured output is rejected', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              message: 'response_format json_schema is not supported for this model',
+            },
+          }),
+          {
+            status: 400,
+            headers: {
+              'content-type': 'application/json',
+            },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    outcome: 'success',
+                    summary: 'Fallback preserved one actionable finding.',
+                    findings: [
+                      {
+                        path: 'src/github/webhook-handler.ts',
+                        line: 27,
+                        severity: 'high',
+                        title: 'Signature validation can be bypassed',
+                        body: 'The raw body must be part of the signature verification input.',
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+            },
+          },
+        ),
+      );
+
+    const env = makeTestEnv({
+      OPENREVIEW_PROVIDER: 'openai-compatible',
+      OPENAI_COMPAT_PROVIDER_NAME: 'openai',
+    });
+    const provider = createReviewProviderFromEnv({ env, fetch: fetchMock });
+    const prompt = buildReviewPrompt(reviewRequest);
+
+    const result = await provider.review({
+      request: reviewRequest,
+      prompt,
+    });
+
+    expect(result).toEqual({
+      outcome: 'success',
+      summary: 'Fallback preserved one actionable finding.',
+      findings: [
+        {
+          path: 'src/github/webhook-handler.ts',
+          line: 27,
+          severity: 'high',
+          title: 'Signature validation can be bypassed',
+          body: 'The raw body must be part of the signature verification input.',
+        },
+      ],
+      diagnostics: {
+        provider: 'openai',
+        model: env.OPENAI_COMPAT_MODEL,
+        latencyMs: expect.any(Number),
+      },
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const structuredAttempt = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+      response_format?: {
+        type: string;
+        json_schema: unknown;
+      };
+      messages: Array<{ role: string; content: string }>;
+    };
+    const fallbackAttempt = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)) as {
+      response_format?: unknown;
+      messages: Array<{ role: string; content: string }>;
+    };
+
+    expect(structuredAttempt.response_format).toEqual({
+      type: 'json_schema',
+      json_schema: compileOpenAIJsonSchema(),
+    });
+    expect(fallbackAttempt.response_format).toBeUndefined();
+    expect(fallbackAttempt.messages[0]?.content).toContain(prompt.responseSchema);
+  });
+
+  it('enables structured output for compatible providers when the configured backend is known to support it', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  outcome: 'neutral',
+                  summary: 'No actionable issues found.',
+                  findings: [],
+                }),
+              },
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+          },
+        },
+      ),
+    );
+
+    const env = makeTestEnv({
+      OPENREVIEW_PROVIDER: 'openai-compatible',
+      OPENAI_COMPAT_PROVIDER_NAME: 'company-gateway',
+      OPENAI_COMPAT_BASE_URL: 'https://api.openai.com/v1',
+    });
+
+    const provider = createReviewProviderFromEnv({ env, fetch: fetchMock });
+
+    await provider.review({
+      request: reviewRequest,
+      prompt: buildReviewPrompt(reviewRequest),
+    });
+
+    const requestBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+      response_format?: {
+        type: string;
+        json_schema: unknown;
+      };
+    };
+
+    expect(requestBody.response_format).toEqual({
+      type: 'json_schema',
+      json_schema: compileOpenAIJsonSchema(),
+    });
   });
 
   it('constructs the Anthropic adapter from the selected provider env and normalizes native content blocks', async () => {
@@ -149,8 +321,9 @@ describe('provider factory contracts', () => {
         JSON.stringify({
           content: [
             {
-              type: 'text',
-              text: JSON.stringify({
+              type: 'tool_use',
+              name: 'emit_review_result',
+              input: {
                 outcome: 'success',
                 summary: 'Found one high-risk issue in the webhook path.',
                 findings: [
@@ -162,7 +335,7 @@ describe('provider factory contracts', () => {
                     body: 'The raw body must be part of the signature verification input.',
                   },
                 ],
-              }),
+              },
             },
           ],
           usage: {
@@ -258,7 +431,11 @@ describe('provider factory contracts', () => {
       expectedName: 'llamacpp',
       expectedModel: 'qwen2.5-coder',
     },
-  ])('selects the $provider local runtime through the compatible adapter surface', ({ overrides, expectedName, expectedModel }) => {
+  ])('selects the $provider local runtime through the compatible adapter surface', ({
+    overrides,
+    expectedName,
+    expectedModel,
+  }) => {
     const env = makeProviderSelectionEnv(overrides);
 
     const provider = createReviewProviderFromEnv({ env });

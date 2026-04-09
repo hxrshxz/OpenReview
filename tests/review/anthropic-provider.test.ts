@@ -31,8 +31,10 @@ describe('anthropic provider contracts', () => {
           role: 'assistant',
           content: [
             {
-              type: 'text',
-              text: JSON.stringify({
+              type: 'tool_use',
+              id: 'toolu_123',
+              name: 'emit_review_result',
+              input: {
                 outcome: 'success',
                 summary: 'Found one high-risk issue in the webhook path.',
                 findings: [
@@ -44,7 +46,7 @@ describe('anthropic provider contracts', () => {
                     body: 'The raw body must be part of the signature verification input.',
                   },
                 ],
-              }),
+              },
             },
           ],
           usage: {
@@ -76,6 +78,8 @@ describe('anthropic provider contracts', () => {
       request: reviewRequest,
       prompt: buildReviewPrompt(reviewRequest),
     });
+
+    const prompt = buildReviewPrompt(reviewRequest);
 
     expect(result).toEqual({
       outcome: 'success',
@@ -117,11 +121,28 @@ describe('anthropic provider contracts', () => {
       max_tokens: number;
       system: string;
       messages: Array<{ role: string; content: string }>;
+      tool_choice: { type: string; name: string };
+      tools: Array<{
+        name: string;
+        description: string;
+        input_schema: unknown;
+      }>;
     };
 
     expect(body.model).toBe(env.ANTHROPIC_MODEL);
     expect(body.max_tokens).toBeGreaterThan(0);
     expect(body.system).toContain('You are OpenReview, a senior code reviewer');
+    expect(body.tool_choice).toEqual({
+      type: 'tool',
+      name: 'emit_review_result',
+    });
+    expect(body.tools).toEqual([
+      {
+        name: 'emit_review_result',
+        description: expect.stringContaining('Return the final review result'),
+        input_schema: prompt.structuredOutput.anthropic,
+      },
+    ]);
     expect(body.messages).toEqual([
       expect.objectContaining({
         role: 'user',
@@ -136,8 +157,12 @@ describe('anthropic provider contracts', () => {
         JSON.stringify({
           content: [
             {
-              type: 'text',
-              text: '```json\n{"summary":"oops"}\n```',
+              type: 'tool_use',
+              id: 'toolu_456',
+              name: 'emit_review_result',
+              input: {
+                summary: 'oops',
+              },
             },
           ],
           usage: {
@@ -185,6 +210,74 @@ describe('anthropic provider contracts', () => {
       },
     });
     expect(JSON.stringify(result)).not.toContain(env.ANTHROPIC_API_KEY);
+  });
+
+  it('degrades when Anthropic returns valid JSON text without the forced tool block', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                outcome: 'success',
+                summary: 'Found one high-risk issue in the webhook path.',
+                findings: [
+                  {
+                    path: 'src/github/webhook-handler.ts',
+                    line: 27,
+                    severity: 'high',
+                    title: 'Signature validation can be bypassed',
+                    body: 'The raw body must be part of the signature verification input.',
+                  },
+                ],
+              }),
+            },
+          ],
+          usage: {
+            input_tokens: 50,
+            output_tokens: 30,
+          },
+        }),
+        {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+          },
+        },
+      ),
+    );
+
+    const env = makeTestEnv({ OPENREVIEW_PROVIDER: 'anthropic' });
+    const provider = createAnthropicProvider({
+      env,
+      fetch: fetchMock,
+      timeoutMs: 500,
+      maxRetries: 0,
+    });
+
+    const result = await provider.review({
+      request: reviewRequest,
+      prompt: buildReviewPrompt(reviewRequest),
+    });
+
+    expect(result).toEqual({
+      outcome: 'neutral',
+      summary: 'OpenReview completed with degraded provider output.',
+      findings: [],
+      diagnostics: {
+        provider: 'anthropic',
+        model: env.ANTHROPIC_MODEL,
+        latencyMs: expect.any(Number),
+        usage: {
+          promptTokens: 50,
+          completionTokens: 30,
+        },
+        errorCode: 'PROVIDER_RESPONSE_INVALID',
+        message: 'Provider returned malformed review output',
+        warnings: ['Anthropic response was not valid ReviewResult JSON'],
+      },
+    });
   });
 
   it('returns a stable config failure when ANTHROPIC_API_KEY is missing', async () => {

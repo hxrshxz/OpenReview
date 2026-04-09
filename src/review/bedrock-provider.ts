@@ -16,7 +16,7 @@ import {
   withDiagnostics,
   withProviderDefaults,
 } from './provider-helpers.js';
-import { parseReviewResult } from './schema.js';
+import { parseModelReviewResult } from './schema.js';
 import { withRetry } from '../shared/retry.js';
 
 const DEFAULT_MODEL = 'anthropic.claude-3-5-sonnet-20241022-v2:0';
@@ -35,7 +35,10 @@ interface BedrockAnthropicResponse {
 }
 
 export interface BedrockProviderOptions {
-  readonly env: Pick<Env, 'AWS_ACCESS_KEY_ID' | 'AWS_SECRET_ACCESS_KEY' | 'AWS_REGION' | 'BEDROCK_MODEL'>;
+  readonly env: Pick<
+    Env,
+    'AWS_ACCESS_KEY_ID' | 'AWS_SECRET_ACCESS_KEY' | 'AWS_REGION' | 'BEDROCK_MODEL'
+  >;
 }
 
 export function createBedrockProvider(options: BedrockProviderOptions): ReviewProvider {
@@ -123,7 +126,7 @@ class BedrockReviewProvider implements ReviewProvider {
       }
 
       try {
-        const parsed = parseReviewResult(JSON.parse(stripMarkdownFence(content)));
+        const parsed = parseModelReviewResult(JSON.parse(stripMarkdownFence(content)));
         const providerDiagnostics: ReviewDiagnostics = {
           provider: this.name,
           model: this.model,

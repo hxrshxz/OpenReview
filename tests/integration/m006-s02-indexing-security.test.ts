@@ -12,6 +12,7 @@ import {
   parsePullRequestCommand,
   PullRequestCommandError,
 } from '../../src/github/command-handler.js';
+import { buildGitHubReviewRequest } from '../../src/github/review-request.js';
 import {
   matchesExcludePattern,
   countNodes,
@@ -44,6 +45,8 @@ import { buildReviewPrompt, REVIEW_OUTPUT_CONTRACT } from '../../src/review/prom
 import type { ReviewRequest } from '../../src/review/contracts.js';
 import { renderLocalReviewResult } from '../../src/cli/output-renderer.js';
 import type { ReviewResult } from '../../src/review/review-engine.js';
+import { runReviewPipeline } from '../../src/review/review-pipeline.js';
+import type { ReviewEngine } from '../../src/review/contracts.js';
 
 // ---------------------------------------------------------------------------
 // 1. Foundation — contracts and schema
@@ -143,6 +146,11 @@ describe('M006 S02 codebase indexing and security', () => {
       expect('cweId' in finding).toBe(false);
     });
 
+    it('REVIEW_OUTPUT_CONTRACT still documents the security finding fields', () => {
+      expect(REVIEW_OUTPUT_CONTRACT).toContain('owaspCategory?: string');
+      expect(REVIEW_OUTPUT_CONTRACT).toContain('cweId?: string');
+    });
+
     it('parseReviewResult preserves explicit failure outcomes for downstream handling', () => {
       const result = parseReviewResult({
         summary: 'Provider output could not be completed.',
@@ -200,6 +208,32 @@ describe('M006 S02 codebase indexing and security', () => {
       expect(request.codebaseContext!.indexStatus).toBe('stale');
       expect(request.codebaseContext!.relevantNodes).toHaveLength(1);
       expect(request.codebaseContext!.relevantNodes[0]!.children).toHaveLength(1);
+    });
+
+    it('reviewRequestSchema accepts explicit repo index imports metadata', () => {
+      const parsed = reviewRequestSchema.safeParse({
+        repository: 'owner/repo',
+        pullRequestNumber: 1,
+        headSha: 'abc123',
+        title: 'Add feature',
+        body: 'Description',
+        diff: '--- a/file.ts\n+++ b/file.ts\n@@ -1 +1 @@\n-old\n+new',
+        codebaseContext: {
+          repository: 'owner/repo',
+          headSha: 'abc123',
+          relevantNodes: [
+            {
+              path: 'src/index.ts',
+              type: 'file',
+              summary: 'Entry point',
+              imports: ['src/db.ts'],
+            },
+          ],
+          indexStatus: 'ready',
+        },
+      });
+
+      expect(parsed.success).toBe(true);
     });
   });
 
@@ -307,6 +341,118 @@ describe('M006 S02 codebase indexing and security', () => {
         expect(record).not.toBeNull();
         expect(record!.status).toBe('failed');
         expect(record!.errorMessage).toBe('Timeout exceeded');
+      } finally {
+        store.close();
+      }
+    });
+
+    it('stores and retrieves repo memory embeddings by repository, headSha, and path', () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        const created = store.upsertRepoMemoryEmbedding({
+          repository: 'owner/repo',
+          headSha: 'sha-1',
+          sourcePath: 'docs/architecture.md',
+          contentHash: 'hash-v1',
+          embeddingJson: '[0.1,0.2,0.3]',
+        });
+
+        expect(created.repository).toBe('owner/repo');
+        expect(created.headSha).toBe('sha-1');
+        expect(created.sourcePath).toBe('docs/architecture.md');
+        expect(created.contentHash).toBe('hash-v1');
+        expect(created.embeddingJson).toBe('[0.1,0.2,0.3]');
+        expect(created.createdAt).toBeTruthy();
+        expect(created.updatedAt).toBeTruthy();
+
+        const found = store.findRepoMemoryEmbedding({
+          repository: 'owner/repo',
+          headSha: 'sha-1',
+          sourcePath: 'docs/architecture.md',
+        });
+
+        expect(found).toEqual(created);
+      } finally {
+        store.close();
+      }
+    });
+
+    it('updates an existing repo memory embedding cache row on conflict', () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        store.upsertRepoMemoryEmbedding({
+          repository: 'owner/repo',
+          headSha: 'sha-1',
+          sourcePath: 'docs/architecture.md',
+          contentHash: 'hash-v1',
+          embeddingJson: '[0.1,0.2,0.3]',
+        });
+
+        const updated = store.upsertRepoMemoryEmbedding({
+          repository: 'owner/repo',
+          headSha: 'sha-2',
+          sourcePath: 'docs/architecture.md',
+          contentHash: 'hash-v2',
+          embeddingJson: '[0.9,0.8,0.7]',
+        });
+
+        expect(updated.headSha).toBe('sha-2');
+        expect(updated.contentHash).toBe('hash-v2');
+        expect(updated.embeddingJson).toBe('[0.9,0.8,0.7]');
+
+        const found = store.findRepoMemoryEmbedding({
+          repository: 'owner/repo',
+          headSha: 'sha-2',
+          sourcePath: 'docs/architecture.md',
+        });
+
+        expect(found).toEqual(updated);
+      } finally {
+        store.close();
+      }
+    });
+
+    it('returns null when a repo memory embedding cache row does not exist', () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        const found = store.findRepoMemoryEmbedding({
+          repository: 'owner/repo',
+          headSha: 'missing-sha',
+          sourcePath: 'docs/architecture.md',
+        });
+
+        expect(found).toBeNull();
+      } finally {
+        store.close();
+      }
+    });
+
+    it('records co-change history and returns ranked neighbors for the current path set', () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        store.recordRepoFileCoChangeSnapshot({
+          repository: 'owner/repo',
+          paths: ['src/app.ts', 'src/db.ts'],
+        });
+        store.recordRepoFileCoChangeSnapshot({
+          repository: 'owner/repo',
+          paths: ['src/app.ts', 'src/db.ts', 'src/cache.ts'],
+        });
+        store.recordRepoFileCoChangeSnapshot({
+          repository: 'owner/repo',
+          paths: ['src/app.ts', 'docs/guide.md'],
+        });
+
+        expect(
+          store.listRepoFileCoChangeScores({
+            repository: 'owner/repo',
+            paths: ['src/app.ts'],
+          }),
+        ).toEqual([
+          { path: 'src/db.ts', score: 2 },
+          { path: 'docs/guide.md', score: 1 },
+          { path: 'src/cache.ts', score: 1 },
+        ]);
       } finally {
         store.close();
       }
@@ -555,6 +701,385 @@ describe('M006 S02 codebase indexing and security', () => {
 
       expect(result.relevantNodes.length).toBeLessThanOrEqual(2);
     });
+
+    it('ranks direct matches and strong neighbors ahead of traversal-order siblings', () => {
+      const rankedTree = {
+        path: '',
+        type: 'directory',
+        children: [
+          {
+            path: 'src',
+            type: 'directory',
+            children: [
+              { path: 'src/a-first.ts', type: 'file', summary: 'Arbitrary sibling' },
+              { path: 'src/db.ts', type: 'file', summary: 'Database layer' },
+              {
+                path: 'src/app.ts',
+                type: 'file',
+                summary: 'Changed entrypoint',
+                imports: ['src/db.ts'],
+              },
+            ],
+          },
+        ],
+      } as unknown as RepoIndexNode;
+
+      const result = retrieveRelevantContext({
+        indexRecord: makeRecord({ treeJson: JSON.stringify(rankedTree), nodeCount: 5 }),
+        changedPaths: ['src/app.ts'],
+        currentHeadSha: 'sha-head',
+        coChangeScores: [{ path: 'src/db.ts', score: 2 }],
+      });
+
+      expect(result.relevantNodes.map((node) => node.path).slice(0, 3)).toEqual([
+        'src/app.ts',
+        'src/db.ts',
+        'src',
+      ]);
+      expect(result.relevantNodes.map((node) => node.path)).toContain('src/a-first.ts');
+    });
+  });
+
+  describe('hosted review request — codebase ordering', () => {
+    it('records filtered changed paths into co-change history on the live request path', async () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        await buildGitHubReviewRequest({
+          client: {
+            getPullRequest: async () => ({
+              title: 'Improve ordering',
+              body: '',
+              headSha: 'head-sha',
+            }),
+            listPullRequestFiles: async () => [
+              { path: 'src/app.ts', additions: 4, deletions: 1 },
+              { path: 'src/db.ts', additions: 2, deletions: 0 },
+            ],
+            getPullRequestDiff: async () =>
+              [
+                'diff --git a/src/app.ts b/src/app.ts',
+                '--- a/src/app.ts',
+                '+++ b/src/app.ts',
+                '@@ -1 +1 @@',
+                '-old',
+                '+new',
+                'diff --git a/src/db.ts b/src/db.ts',
+                '--- a/src/db.ts',
+                '+++ b/src/db.ts',
+                '@@ -1 +1 @@',
+                '-old',
+                '+new',
+              ].join('\n'),
+            getRepositoryContent: async () => null,
+          } as never,
+          repository: 'owner/repo',
+          pullRequestNumber: 8,
+          expectedHeadSha: 'head-sha',
+          store,
+        });
+
+        expect(
+          store.listRepoFileCoChangeScores({
+            repository: 'owner/repo',
+            paths: ['src/app.ts'],
+          }),
+        ).toEqual([{ path: 'src/db.ts', score: 1 }]);
+      } finally {
+        store.close();
+      }
+    });
+
+    it('does not inflate co-change history when the same repo head and file set are rebuilt', async () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      const client = {
+        getPullRequest: async () => ({
+          title: 'Improve ordering',
+          body: '',
+          headSha: 'head-sha',
+        }),
+        listPullRequestFiles: async () => [
+          { path: 'src/app.ts', additions: 4, deletions: 1 },
+          { path: 'src/db.ts', additions: 2, deletions: 0 },
+        ],
+        getPullRequestDiff: async () =>
+          [
+            'diff --git a/src/app.ts b/src/app.ts',
+            '--- a/src/app.ts',
+            '+++ b/src/app.ts',
+            '@@ -1 +1 @@',
+            '-old',
+            '+new',
+            'diff --git a/src/db.ts b/src/db.ts',
+            '--- a/src/db.ts',
+            '+++ b/src/db.ts',
+            '@@ -1 +1 @@',
+            '-old',
+            '+new',
+          ].join('\n'),
+        getRepositoryContent: async () => null,
+      };
+
+      try {
+        await buildGitHubReviewRequest({
+          client: client as never,
+          repository: 'owner/repo',
+          pullRequestNumber: 8,
+          expectedHeadSha: 'head-sha',
+          store,
+        });
+        await buildGitHubReviewRequest({
+          client: client as never,
+          repository: 'owner/repo',
+          pullRequestNumber: 8,
+          expectedHeadSha: 'head-sha',
+          store,
+        });
+
+        expect(
+          store.listRepoFileCoChangeScores({
+            repository: 'owner/repo',
+            paths: ['src/app.ts'],
+          }),
+        ).toEqual([{ path: 'src/db.ts', score: 1 }]);
+      } finally {
+        store.close();
+      }
+    });
+
+    it('loads stored co-change scores into the live codebase-context path', async () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        store.recordRepoFileCoChangeSnapshot({
+          repository: 'owner/repo',
+          paths: ['src/app.ts', 'src/db.ts'],
+        });
+        store.recordRepoFileCoChangeSnapshot({
+          repository: 'owner/repo',
+          paths: ['src/app.ts', 'src/db.ts', 'src/helper.ts'],
+        });
+
+        store.upsertRepoIndex({
+          repository: 'owner/repo',
+          headSha: 'head-sha',
+          treeJson: JSON.stringify({
+            path: '',
+            type: 'directory',
+            children: [
+              {
+                path: 'src',
+                type: 'directory',
+                children: [
+                  { path: 'src/a-first.ts', type: 'file', summary: 'Weak sibling' },
+                  { path: 'src/db.ts', type: 'file', summary: 'Database layer' },
+                  {
+                    path: 'src/app.ts',
+                    type: 'file',
+                    summary: 'Changed entrypoint',
+                    imports: ['src/db.ts'],
+                  },
+                ],
+              },
+            ],
+          }),
+          nodeCount: 5,
+          status: 'ready',
+        });
+
+        const request = await buildGitHubReviewRequest({
+          client: {
+            getPullRequest: async () => ({
+              title: 'Improve ordering',
+              body: '',
+              headSha: 'head-sha',
+            }),
+            listPullRequestFiles: async () => [{ path: 'src/app.ts', additions: 4, deletions: 1 }],
+            getPullRequestDiff: async () =>
+              'diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old\n+new\n',
+            getRepositoryContent: async () => null,
+          } as never,
+          repository: 'owner/repo',
+          pullRequestNumber: 7,
+          expectedHeadSha: 'head-sha',
+          store,
+        });
+
+        expect(request.codebaseContext?.relevantNodes.map((node) => node.path).slice(0, 3)).toEqual(
+          ['src/app.ts', 'src/db.ts', 'src'],
+        );
+      } finally {
+        store.close();
+      }
+    });
+
+    it('includes import neighbors outside the old sibling set on the live request path', async () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        store.upsertRepoIndex({
+          repository: 'owner/repo',
+          headSha: 'head-sha',
+          treeJson: JSON.stringify({
+            path: '',
+            type: 'directory',
+            children: [
+              {
+                path: 'src',
+                type: 'directory',
+                children: [
+                  {
+                    path: 'src/app.ts',
+                    type: 'file',
+                    summary: 'Changed entrypoint',
+                    imports: ['shared/db.ts'],
+                  },
+                  { path: 'src/local-helper.ts', type: 'file', summary: 'Local helper' },
+                ],
+              },
+              {
+                path: 'shared',
+                type: 'directory',
+                children: [
+                  { path: 'shared/db.ts', type: 'file', summary: 'Shared database layer' },
+                ],
+              },
+            ],
+          }),
+          nodeCount: 6,
+          status: 'ready',
+        });
+
+        const request = await buildGitHubReviewRequest({
+          client: {
+            getPullRequest: async () => ({
+              title: 'Improve ordering',
+              body: '',
+              headSha: 'head-sha',
+            }),
+            listPullRequestFiles: async () => [{ path: 'src/app.ts', additions: 4, deletions: 1 }],
+            getPullRequestDiff: async () =>
+              'diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old\n+new\n',
+            getRepositoryContent: async () => null,
+          } as never,
+          repository: 'owner/repo',
+          pullRequestNumber: 9,
+          expectedHeadSha: 'head-sha',
+          store,
+        });
+
+        expect(request.codebaseContext?.relevantNodes.map((node) => node.path).slice(0, 3)).toEqual(
+          ['src/app.ts', 'shared/db.ts', 'src'],
+        );
+      } finally {
+        store.close();
+      }
+    });
+
+    it('includes reverse import neighbors outside the old sibling set on the live request path', async () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        store.upsertRepoIndex({
+          repository: 'owner/repo',
+          headSha: 'head-sha',
+          treeJson: JSON.stringify({
+            path: '',
+            type: 'directory',
+            children: [
+              {
+                path: 'src',
+                type: 'directory',
+                children: [{ path: 'src/app.ts', type: 'file', summary: 'Changed entrypoint' }],
+              },
+              {
+                path: 'features',
+                type: 'directory',
+                children: [
+                  {
+                    path: 'features/consumer.ts',
+                    type: 'file',
+                    summary: 'Consumes the app entrypoint',
+                    imports: ['src/app.ts'],
+                  },
+                ],
+              },
+            ],
+          }),
+          nodeCount: 5,
+          status: 'ready',
+        });
+
+        const request = await buildGitHubReviewRequest({
+          client: {
+            getPullRequest: async () => ({
+              title: 'Improve ordering',
+              body: '',
+              headSha: 'head-sha',
+            }),
+            listPullRequestFiles: async () => [{ path: 'src/app.ts', additions: 4, deletions: 1 }],
+            getPullRequestDiff: async () =>
+              'diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old\n+new\n',
+            getRepositoryContent: async () => null,
+          } as never,
+          repository: 'owner/repo',
+          pullRequestNumber: 10,
+          expectedHeadSha: 'head-sha',
+          store,
+        });
+
+        expect(request.codebaseContext?.relevantNodes.map((node) => node.path).slice(0, 3)).toEqual(
+          ['src/app.ts', 'features/consumer.ts', 'src'],
+        );
+      } finally {
+        store.close();
+      }
+    });
+  });
+
+  describe('tree builder import extraction', () => {
+    it('resolves directory index imports and practical mixed-extension targets', async () => {
+      const entries: GitHubTreeEntry[] = [
+        { path: 'src', type: 'tree' },
+        { path: 'src/app.tsx', type: 'blob', size: 100 },
+        { path: 'src/foo', type: 'tree' },
+        { path: 'src/foo/index.ts', type: 'blob', size: 100 },
+        { path: 'src/bar.ts', type: 'blob', size: 100 },
+      ];
+
+      const mockClient: GitHubTreeClient = {
+        async getTree() {
+          return entries;
+        },
+        async getFileContent(_owner, _repo, path) {
+          if (path === 'src/app.tsx') {
+            return "import foo from './foo';\nimport { bar } from './bar';\n";
+          }
+          return `content of ${path}`;
+        },
+      };
+
+      const mockSummarizer: TreeSummarizer = {
+        async summarizeFile(path) {
+          return `Summary for ${path}`;
+        },
+        async summarizeDirectory(path) {
+          return `Dir summary for ${path}`;
+        },
+      };
+
+      const { tree } = await buildRepoTree({
+        client: mockClient,
+        summarizer: mockSummarizer,
+        owner: 'test',
+        repo: 'repo',
+        sha: 'abc',
+      });
+
+      const srcDir = tree.children?.find((child) => child.path === 'src');
+      const appFile = srcDir?.children?.find((child) => child.path === 'src/app.tsx');
+
+      expect(appFile).toMatchObject({
+        path: 'src/app.tsx',
+        imports: ['src/foo/index.ts', 'src/bar.ts'],
+      });
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -605,6 +1130,29 @@ describe('M006 S02 codebase indexing and security', () => {
       expect(results.some((r) => r.ruleId === 'private-key-pem')).toBe(true);
     });
 
+    it('keeps jwt and database credential detection in the layered pipeline', () => {
+      const jwt = [
+        Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
+        Buffer.from(JSON.stringify({ sub: 'integration-test', aud: 'openreview' })).toString(
+          'base64url',
+        ),
+        'integration-signature-value',
+      ].join('.');
+
+      const diff = `--- a/src/security.ts
++++ b/src/security.ts
+@@ -1,3 +1,5 @@
+ export const config = {};
++export const jwt = '${jwt}';
++export const databaseUrl = 'postgres://openreview:supersecret@db.internal:5432/app';
+ `;
+
+      const results = scanDiffForSecrets(diff);
+
+      expect(results.some((r) => r.ruleId === 'jwt-token')).toBe(true);
+      expect(results.some((r) => r.ruleId === 'database-url')).toBe(true);
+    });
+
     it('detects generic password assignment', () => {
       const diff = `--- a/src/config.ts
 +++ b/src/config.ts
@@ -631,6 +1179,64 @@ describe('M006 S02 codebase indexing and security', () => {
       const results = scanDiffForSecrets(diff);
       // Should have no findings — the line contains false positive markers
       expect(results).toHaveLength(0);
+    });
+
+    it('suppresses placeholder docs and does not duplicate generic findings when a provider rule matches', () => {
+      const docsDiff = `--- a/docs/security.md
++++ b/docs/security.md
+@@ -1,2 +1,3 @@
+ # Security setup
++token: 'replace_me_with_real_token_value_123456'
+ `;
+      const providerDiff = `--- a/src/config.ts
++++ b/src/config.ts
+@@ -1,2 +1,3 @@
+ export const config = {};
++export const api_key = 'AKIAIOSFODNN7AAAAAAA';
+ `;
+
+      expect(scanDiffForSecrets(docsDiff)).toEqual([]);
+
+      const providerResults = scanDiffForSecrets(providerDiff);
+      expect(providerResults).toHaveLength(1);
+      expect(providerResults[0]!.ruleId).toBe('aws-access-key');
+      expect(providerResults[0]!.detectionKind).toBe('provider');
+      expect(providerResults[0]!.confidence).toBe('high');
+    });
+
+    it('preserves generic secret classification as medium confidence in degraded pipeline output', async () => {
+      const diff = `--- a/src/config.ts
++++ b/src/config.ts
+@@ -1,2 +1,3 @@
+ export const config = {};
++export const api_key = 'abcdefghijklmnopqrstuvwxyz123456';
+ `;
+
+      const reviewEngine: ReviewEngine = {
+        async review() {
+          throw new Error('provider unavailable');
+        },
+      };
+
+      const result = await runReviewPipeline(
+        {
+          request: {
+            repository: 'owner/repo',
+            pullRequestNumber: 1,
+            headSha: 'abc123',
+            title: 'Test PR',
+            body: '',
+            diff,
+          },
+        },
+        { reviewEngine },
+      );
+
+      expect(result.result.findings).toHaveLength(1);
+      expect(result.result.findings[0]).toMatchObject({
+        title: 'Secret detected: Generic API Key Assignment',
+        confidence: 'medium',
+      });
     });
 
     it('parseDiffAddedLines extracts correct file paths and line numbers', () => {
@@ -796,6 +1402,54 @@ numpy==1.24.3
       expect(vulns[0]!.fixedVersion).toBe('4.17.21');
       expect(vulns[0]!.ecosystemFile).toBe('package.json');
     });
+
+    it('scanDependencies keeps limited fallback extraction when richer inventory parsing cannot normalize a file', async () => {
+      const mockClient: OsvClient = {
+        async queryBatch(queries) {
+          expect(queries).toEqual([
+            {
+              package: { name: 'flask', ecosystem: 'PyPI' },
+              version: '2.0.1',
+            },
+          ]);
+
+          return {
+            results: [
+              {
+                vulns: [
+                  {
+                    id: 'GHSA-python-0001',
+                    summary: 'Flask issue',
+                    severity: [{ type: 'CVSS_V3', score: '5.0' }],
+                  },
+                ],
+              },
+            ],
+          } satisfies OsvBatchResponse;
+        },
+      };
+
+      const vulns = await scanDependencies({
+        changedFiles: [
+          {
+            path: 'package-lock.json',
+            content: '{"packages":{"":{"dependencies":{"lodash":"^4.17.20"}}',
+          },
+          {
+            path: 'requirements.txt',
+            content: 'flask==2.0.1\n',
+          },
+        ],
+        client: mockClient,
+      });
+
+      expect(vulns).toHaveLength(1);
+      expect(vulns[0]).toMatchObject({
+        packageName: 'flask',
+        currentVersion: '2.0.1',
+        ecosystemFile: 'requirements.txt',
+      });
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -869,7 +1523,9 @@ numpy==1.24.3
 
       const prompt = buildReviewPrompt(request);
       expect(prompt.user.length).toBeLessThanOrEqual(500_000);
-      expect(prompt.user).not.toContain('MEMORY_PAYLOAD_1234567890');
+      // Budget system truncates oversized memory to its bucket cap (15% of budget)
+      // rather than removing it entirely — content is significantly smaller than the raw payload
+      expect(prompt.user.length).toBeLessThan(payload.length);
     });
 
     it('includes owaspCategory and cweId guidance in output contract', () => {
@@ -1146,6 +1802,657 @@ numpy==1.24.3
 
       const output = renderLocalReviewResult(result);
       expect(output).toContain('CWE: CWE-79');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 11. Security finding states and pipeline diagnostics
+  // ---------------------------------------------------------------------------
+
+  describe('security finding states and pipeline diagnostics', () => {
+    function createMockEngine(results: ReviewResult[]): ReviewEngine {
+      let callIndex = 0;
+      return {
+        async review(): Promise<ReviewResult> {
+          const result = results[callIndex % results.length]!;
+          callIndex++;
+          return result;
+        },
+      };
+    }
+
+    function makeFinding(
+      overrides: Partial<import('../../src/review/contracts.js').ReviewFinding> & {
+        path: string;
+        line: number;
+        severity: import('../../src/review/contracts.js').ReviewFinding['severity'];
+        title: string;
+        body: string;
+      },
+    ): import('../../src/review/contracts.js').ReviewFinding {
+      return { ...overrides };
+    }
+
+    function makeResult(overrides: Partial<ReviewResult> = {}): ReviewResult {
+      return {
+        outcome: overrides.outcome ?? 'success',
+        summary: overrides.summary ?? 'Test summary',
+        findings: overrides.findings ?? [],
+      };
+    }
+
+    const minimalSecurityRequest: import('../../src/review/contracts.js').ReviewRequest = {
+      repository: 'test/repo',
+      pullRequestNumber: 1,
+      headSha: 'abc123',
+      title: 'Test PR',
+      body: '',
+      diff: `diff --git a/src/config.ts b/src/config.ts
+--- a/src/config.ts
++++ b/src/config.ts
+@@ -1,3 +1,4 @@
+ export const config = {};
++export const api_key = 'AKIAIOSFODNN7AAAAAAA';
+ export default config;`,
+    };
+
+    it('securityFindings carry state fields on secret findings', async () => {
+      const reviewEngine = createMockEngine([makeResult()]);
+
+      const result = await runReviewPipeline(
+        { request: minimalSecurityRequest },
+        { reviewEngine, maxFindings: 10 },
+      );
+
+      expect(result.securityFindings).toBeDefined();
+      expect(result.securityFindings!.secrets.length).toBeGreaterThanOrEqual(1);
+
+      const secret = result.securityFindings!.secrets[0]!;
+      expect(secret.state).toBeDefined();
+      expect(secret.state.validationState).toBe('unknown');
+      expect(secret.state.suppressionState).toBe('active');
+      expect(['provider_matched', 'generic_matched', 'pattern_only']).toContain(
+        secret.state.evidenceState,
+      );
+    });
+
+    it('securityFindings carry state fields on dependency findings', async () => {
+      const mockOsvResponse: OsvBatchResponse = {
+        results: [
+          {
+            vulns: [
+              {
+                id: 'GHSA-dep-0001',
+                summary: 'Test vulnerability',
+                severity: [{ type: 'CVSS_V3', score: '7.5' }],
+                affected: [{ ranges: [{ events: [{ fixed: '2.0.0' }] }] }],
+              },
+            ],
+          },
+        ],
+      };
+
+      const mockOsvClient: OsvClient = {
+        async queryBatch() {
+          return mockOsvResponse;
+        },
+      };
+
+      const reviewEngine = createMockEngine([makeResult()]);
+
+      const result = await runReviewPipeline(
+        {
+          request: {
+            repository: 'test/repo',
+            pullRequestNumber: 1,
+            headSha: 'abc123',
+            title: 'Test PR',
+            body: '',
+            diff: 'diff --git a/package.json b/package.json\n--- a/package.json\n+++ b/package.json\n@@ -1 +1 @@\n-{}\n+{"dependencies":{"lodash":"4.17.19"}}',
+          },
+          changedFileContents: [
+            {
+              path: 'package.json',
+              content: JSON.stringify({ dependencies: { lodash: '4.17.19' } }),
+            },
+          ],
+        },
+        { reviewEngine, osvClient: mockOsvClient, maxFindings: 10 },
+      );
+
+      expect(result.securityFindings).toBeDefined();
+      expect(result.securityFindings!.dependencies.length).toBeGreaterThanOrEqual(1);
+
+      const dep = result.securityFindings!.dependencies[0]!;
+      expect(dep.state).toBeDefined();
+      expect(dep.state.advisoryState).toBe('known_vuln');
+      expect(dep.state.reachabilityState).toBe('unknown');
+      expect(dep.state.exploitabilityState).toBe('unknown');
+    });
+
+    it('degraded mode returns partial scanner findings with security state', async () => {
+      const failingEngine: ReviewEngine = {
+        async review() {
+          throw new Error('LLM provider unavailable');
+        },
+      };
+
+      const result = await runReviewPipeline(
+        { request: minimalSecurityRequest },
+        { reviewEngine: failingEngine, maxFindings: 10 },
+      );
+
+      // Degraded mode should still produce findings from scanner
+      expect(result.result.findings.length).toBeGreaterThanOrEqual(1);
+      expect(result.result.summary).toContain('degraded');
+
+      // Security findings should still be populated
+      expect(result.securityFindings).toBeDefined();
+      expect(result.securityFindings!.secrets.length).toBeGreaterThanOrEqual(1);
+
+      // Diagnostics should indicate error state
+      expect(result.diagnostics).toBeDefined();
+      expect(result.diagnostics!.verifierOutcomes.error).toBe(1);
+    });
+
+    it('SecurityScanDiagnostics counts match actual scanner decisions', async () => {
+      const reviewEngine = createMockEngine([makeResult()]);
+
+      const result = await runReviewPipeline(
+        { request: minimalSecurityRequest },
+        { reviewEngine, maxFindings: 10 },
+      );
+
+      expect(result.diagnostics).toBeDefined();
+      expect(result.diagnostics!.security).toBeDefined();
+
+      const secDiags = result.diagnostics!.security!;
+      // The secret scanner should find the AWS key — it will be 'unknown' validation state
+      expect(secDiags.secrets.unknown).toBe(result.securityFindings!.secrets.length);
+      expect(secDiags.secrets.validated).toBe(0);
+      expect(secDiags.secrets.suppressed).toBe(0);
+      expect(secDiags.secrets.baselined).toBe(0);
+    });
+
+    it('SecurityDiagnostics is nested inside PipelineDiagnostics', async () => {
+      const reviewEngine = createMockEngine([makeResult()]);
+
+      const result = await runReviewPipeline(
+        { request: minimalSecurityRequest },
+        { reviewEngine, maxFindings: 10 },
+      );
+
+      // Verify the type relationship: security is a field of PipelineDiagnostics
+      expect(result.diagnostics).toBeDefined();
+      expect(result.diagnostics!.security).toBeDefined();
+      expect(result.diagnostics!.security!.secrets).toBeDefined();
+      expect(result.diagnostics!.security!.dependencies).toBeDefined();
+    });
+
+    it('degraded mode with dependency scanner errors still returns secret findings', async () => {
+      const failingEngine: ReviewEngine = {
+        async review() {
+          throw new Error('LLM unavailable');
+        },
+      };
+
+      // Dependency scanner not provided (osvClient undefined), but secret scanner works
+      const result = await runReviewPipeline(
+        { request: minimalSecurityRequest },
+        { reviewEngine: failingEngine, maxFindings: 10 },
+      );
+
+      expect(result.securityFindings).toBeDefined();
+      expect(result.securityFindings!.secrets.length).toBeGreaterThanOrEqual(1);
+      expect(result.securityFindings!.dependencies).toHaveLength(0);
+      expect(result.diagnostics!.security!.dependencies.knownVuln).toBe(0);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 11. Persisted security finding suppression and baseline state
+  // ---------------------------------------------------------------------------
+
+  describe('persisted security finding state', () => {
+    it('security_finding_states table is created and supports CRUD', () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        const record = store.upsertSecurityFindingState({
+          repoId: 'owner/repo',
+          findingType: 'secret',
+          findingFingerprint: 'src/config.ts:10:aws-access-key',
+          suppressionState: 'suppressed',
+          reason: 'Known test credential',
+          actor: 'reviewer',
+        });
+
+        expect(record.repoId).toBe('owner/repo');
+        expect(record.findingType).toBe('secret');
+        expect(record.findingFingerprint).toBe('src/config.ts:10:aws-access-key');
+        expect(record.suppressionState).toBe('suppressed');
+        expect(record.reason).toBe('Known test credential');
+        expect(record.actor).toBe('reviewer');
+        expect(record.createdAt).toBeTruthy();
+        expect(record.updatedAt).toBeTruthy();
+      } finally {
+        store.close();
+      }
+    });
+
+    it('upsertSecurityFindingState updates existing record on conflict', () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        store.upsertSecurityFindingState({
+          repoId: 'owner/repo',
+          findingType: 'secret',
+          findingFingerprint: 'fp-1',
+          suppressionState: 'active',
+          reason: 'initial',
+        });
+
+        const updated = store.upsertSecurityFindingState({
+          repoId: 'owner/repo',
+          findingType: 'secret',
+          findingFingerprint: 'fp-1',
+          suppressionState: 'suppressed',
+          reason: 'now suppressed',
+          actor: 'admin',
+        });
+
+        expect(updated.suppressionState).toBe('suppressed');
+        expect(updated.reason).toBe('now suppressed');
+        expect(updated.actor).toBe('admin');
+      } finally {
+        store.close();
+      }
+    });
+
+    it('getSecurityFindingState returns null for unknown fingerprint', () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        const result = store.getSecurityFindingState('owner/repo', 'secret', 'nonexistent');
+        expect(result).toBeNull();
+      } finally {
+        store.close();
+      }
+    });
+
+    it('getSecurityFindingState returns the stored record', () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        store.upsertSecurityFindingState({
+          repoId: 'owner/repo',
+          findingType: 'dependency',
+          findingFingerprint: 'package.json:lodash:GHSA-001',
+          suppressionState: 'baselined',
+          reason: 'Known acceptable risk',
+        });
+
+        const found = store.getSecurityFindingState(
+          'owner/repo',
+          'dependency',
+          'package.json:lodash:GHSA-001',
+        );
+        expect(found).not.toBeNull();
+        expect(found!.suppressionState).toBe('baselined');
+        expect(found!.reason).toBe('Known acceptable risk');
+      } finally {
+        store.close();
+      }
+    });
+
+    it('getActiveSecurityStates filters out expired records', () => {
+      const pastDate = new Date(Date.now() - 86400_000).toISOString();
+      const futureDate = new Date(Date.now() + 86400_000).toISOString();
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        store.upsertSecurityFindingState({
+          repoId: 'owner/repo',
+          findingType: 'secret',
+          findingFingerprint: 'expired-fp',
+          suppressionState: 'suppressed',
+          reason: 'expired',
+          expiresAt: pastDate,
+        });
+        store.upsertSecurityFindingState({
+          repoId: 'owner/repo',
+          findingType: 'secret',
+          findingFingerprint: 'active-fp',
+          suppressionState: 'suppressed',
+          reason: 'still active',
+          expiresAt: futureDate,
+        });
+        store.upsertSecurityFindingState({
+          repoId: 'owner/repo',
+          findingType: 'secret',
+          findingFingerprint: 'no-expiry-fp',
+          suppressionState: 'baselined',
+          reason: 'no expiry',
+        });
+
+        const active = store.getActiveSecurityStates('owner/repo', 'secret');
+        const fingerprints = active.map((r) => r.findingFingerprint);
+        expect(fingerprints).toContain('active-fp');
+        expect(fingerprints).toContain('no-expiry-fp');
+        expect(fingerprints).not.toContain('expired-fp');
+      } finally {
+        store.close();
+      }
+    });
+
+    it('bulkCheckSecurityStates returns matching records by fingerprint', () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        store.upsertSecurityFindingState({
+          repoId: 'owner/repo',
+          findingType: 'secret',
+          findingFingerprint: 'fp-a',
+          suppressionState: 'suppressed',
+          reason: 'suppressed-a',
+        });
+        store.upsertSecurityFindingState({
+          repoId: 'owner/repo',
+          findingType: 'secret',
+          findingFingerprint: 'fp-b',
+          suppressionState: 'baselined',
+          reason: 'baselined-b',
+        });
+
+        const result = store.bulkCheckSecurityStates('owner/repo', 'secret', [
+          'fp-a',
+          'fp-b',
+          'fp-c',
+        ]);
+
+        expect(result.size).toBe(2);
+        expect(result.get('fp-a')!.suppressionState).toBe('suppressed');
+        expect(result.get('fp-b')!.suppressionState).toBe('baselined');
+        expect(result.has('fp-c')).toBe(false);
+      } finally {
+        store.close();
+      }
+    });
+
+    it('pipeline applies persisted suppression state to secret findings', async () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        // Pre-suppress the AWS key finding
+        store.upsertSecurityFindingState({
+          repoId: 'owner/repo',
+          findingType: 'secret',
+          findingFingerprint: 'src/config.ts:11:aws-access-key',
+          suppressionState: 'suppressed',
+          reason: 'Known test credential',
+        });
+
+        const diff = `--- a/src/config.ts
++++ b/src/config.ts
+@@ -10,6 +10,7 @@ export const config = {
+   host: 'localhost',
++  awsKey: 'AKIAIOSFODNN7AAAAAAA',
+   port: 3000,
+`;
+
+        const reviewEngine: ReviewEngine = {
+          async review() {
+            return {
+              summary: 'Looks good',
+              findings: [],
+              outcome: 'neutral' as const,
+            };
+          },
+        };
+
+        const result = await runReviewPipeline(
+          {
+            request: {
+              repository: 'owner/repo',
+              pullRequestNumber: 1,
+              headSha: 'abc123',
+              title: 'Test PR',
+              body: '',
+              diff,
+            },
+          },
+          {
+            reviewEngine,
+            maxFindings: 10,
+            securityStateStore: store,
+            repoId: 'owner/repo',
+          },
+        );
+
+        expect(result.securityFindings).toBeDefined();
+        const suppressedSecrets = result.securityFindings!.secrets.filter(
+          (s) => s.state.suppressionState === 'suppressed',
+        );
+        expect(suppressedSecrets.length).toBeGreaterThanOrEqual(1);
+        expect(result.diagnostics!.security!.secrets.suppressed).toBeGreaterThanOrEqual(1);
+      } finally {
+        store.close();
+      }
+    });
+
+    it('pipeline applies persisted baseline state to secret findings', async () => {
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        store.upsertSecurityFindingState({
+          repoId: 'owner/repo',
+          findingType: 'secret',
+          findingFingerprint: 'src/config.ts:11:aws-access-key',
+          suppressionState: 'baselined',
+          reason: 'Pre-existing credential',
+        });
+
+        const diff = `--- a/src/config.ts
++++ b/src/config.ts
+@@ -10,6 +10,7 @@ export const config = {
+   host: 'localhost',
++  awsKey: 'AKIAIOSFODNN7AAAAAAA',
+   port: 3000,
+`;
+
+        const reviewEngine: ReviewEngine = {
+          async review() {
+            return {
+              summary: 'Looks good',
+              findings: [],
+              outcome: 'neutral' as const,
+            };
+          },
+        };
+
+        const result = await runReviewPipeline(
+          {
+            request: {
+              repository: 'owner/repo',
+              pullRequestNumber: 1,
+              headSha: 'abc123',
+              title: 'Test PR',
+              body: '',
+              diff,
+            },
+          },
+          {
+            reviewEngine,
+            maxFindings: 10,
+            securityStateStore: store,
+            repoId: 'owner/repo',
+          },
+        );
+
+        expect(result.securityFindings).toBeDefined();
+        const baselinedSecrets = result.securityFindings!.secrets.filter(
+          (s) => s.state.suppressionState === 'baselined',
+        );
+        expect(baselinedSecrets.length).toBeGreaterThanOrEqual(1);
+        expect(result.diagnostics!.security!.secrets.baselined).toBeGreaterThanOrEqual(1);
+      } finally {
+        store.close();
+      }
+    });
+
+    it('feedback-learning store tests still pass after schema migration', () => {
+      // Verify the security_finding_states table coexists with other tables
+      const store = createReviewStateStore({ databasePath: ':memory:' });
+      try {
+        // Verify basic feedback still works
+        const feedback = store.recordReviewFeedback({
+          repository: 'owner/repo',
+          pullRequestNumber: 1,
+          category: 'helpful',
+          reason: 'Good review',
+        });
+        expect(feedback.category).toBe('helpful');
+
+        // Verify security finding state also works in the same database
+        const state = store.upsertSecurityFindingState({
+          repoId: 'owner/repo',
+          findingType: 'secret',
+          findingFingerprint: 'test-fp',
+          suppressionState: 'active',
+          reason: 'test',
+        });
+        expect(state.suppressionState).toBe('active');
+      } finally {
+        store.close();
+      }
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 12. Advisory normalization, reachability, and malicious-package heuristics
+  // ---------------------------------------------------------------------------
+
+  describe('advisory normalization and reachability integration', () => {
+    it('pipeline populates advisoryState from OSV correlation', async () => {
+      const mockOsvResponse: OsvBatchResponse = {
+        results: [
+          {
+            vulns: [
+              {
+                id: 'GHSA-integ-001',
+                summary: 'Integration test advisory',
+                severity: [{ type: 'CVSS_V3', score: '8.5' }],
+                affected: [{ ranges: [{ events: [{ introduced: '0' }, { fixed: '5.0.0' }] }] }],
+              },
+            ],
+          },
+        ],
+      };
+
+      const mockOsvClient: OsvClient = {
+        async queryBatch() {
+          return mockOsvResponse;
+        },
+      };
+
+      const reviewEngine: ReviewEngine = {
+        async review() {
+          return { summary: 'Looks good', findings: [], outcome: 'neutral' as const };
+        },
+      };
+
+      const result = await runReviewPipeline(
+        {
+          request: {
+            repository: 'test/repo',
+            pullRequestNumber: 1,
+            headSha: 'integ-abc',
+            title: 'Advisory integration test',
+            body: '',
+            diff: 'diff --git a/package.json b/package.json\n--- a/package.json\n+++ b/package.json\n@@ -1 +1 @@\n-{}\n+{"dependencies":{"vulnerable-lib":"3.0.0"}}',
+          },
+          changedFileContents: [
+            {
+              path: 'package.json',
+              content: JSON.stringify({ dependencies: { 'vulnerable-lib': '3.0.0' } }),
+            },
+          ],
+        },
+        { reviewEngine, osvClient: mockOsvClient, maxFindings: 10 },
+      );
+
+      expect(result.securityFindings).toBeDefined();
+      expect(result.securityFindings!.dependencies.length).toBeGreaterThanOrEqual(1);
+      const dep = result.securityFindings!.dependencies[0]!;
+      expect(dep.state.advisoryState).toBe('known_vuln');
+      expect(dep.state.reachabilityState).toBe('unknown');
+    });
+
+    it('pipeline populates reachabilityState when file contents provide import evidence', async () => {
+      const mockOsvClient: OsvClient = {
+        async queryBatch() {
+          return {
+            results: [
+              {
+                vulns: [
+                  {
+                    id: 'GHSA-reach-integ',
+                    summary: 'Reachability integration vuln',
+                    severity: [{ type: 'CVSS_V3', score: '7.0' }],
+                    affected: [{ ranges: [{ events: [{ fixed: '2.0.0' }] }] }],
+                  },
+                ],
+              },
+            ],
+          };
+        },
+      };
+
+      const reviewEngine: ReviewEngine = {
+        async review() {
+          return { summary: 'OK', findings: [], outcome: 'neutral' as const };
+        },
+      };
+
+      const result = await runReviewPipeline(
+        {
+          request: {
+            repository: 'test/repo',
+            pullRequestNumber: 2,
+            headSha: 'reach-abc',
+            title: 'Reachability integration',
+            body: '',
+            diff: "diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-old\n+import lodash from 'lodash';",
+          },
+          changedFileContents: [
+            {
+              path: 'package.json',
+              content: JSON.stringify({ dependencies: { lodash: '4.17.19' } }),
+            },
+          ],
+          fileContents: new Map([
+            ['src/app.ts', "import lodash from 'lodash';\nconsole.log(lodash);"],
+          ]),
+        },
+        { reviewEngine, osvClient: mockOsvClient, maxFindings: 10 },
+      );
+
+      expect(result.securityFindings).toBeDefined();
+      expect(result.securityFindings!.dependencies.length).toBeGreaterThanOrEqual(1);
+      const dep = result.securityFindings!.dependencies[0]!;
+      expect(dep.state.reachabilityState).toBe('reachable');
+    });
+
+    it('malicious-package heuristics detect typosquatting independently of CVE data', async () => {
+      const { scanForMaliciousIndicators } = await import(
+        '../../src/security/malicious-package-scanner.js'
+      );
+
+      const result = scanForMaliciousIndicators('expresss', {
+        isNewDependency: true,
+        packageJson: {
+          scripts: {
+            postinstall: 'node exploit.js',
+          },
+        },
+      });
+
+      expect(result.riskLevel).toBe('high');
+      expect(result.indicators.length).toBeGreaterThanOrEqual(2);
+      expect(result.indicators.some((i: string) => i.includes('Typosquatting'))).toBe(true);
+      expect(result.indicators.some((i: string) => i.includes('install scripts'))).toBe(true);
     });
   });
 });

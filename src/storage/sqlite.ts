@@ -4,7 +4,11 @@
  * continue to work without changes.
  */
 
-export { initializeDatabase, ensureColumn, ensureWebhookDeliveriesHeadShaNullable } from './schema.js';
+export {
+  initializeDatabase,
+  ensureColumn,
+  ensureWebhookDeliveriesHeadShaNullable,
+} from './schema.js';
 
 export {
   mapWebhookDelivery,
@@ -16,6 +20,15 @@ export {
   isSqliteConstraintError,
   createFindingFingerprint,
   MAX_REVIEW_FEEDBACK_PER_PULL_REQUEST,
+  rowToGovernedMemory,
+  rowToSuppression,
+  rowToExemplar,
+  governedMemoryToRow,
+  mapGotchaToGovernedMemory,
+  mapTrackedFindingRow,
+  mapFindingObservationRow,
+  mapWorkUnitRow,
+  mapPublicationProjectionRow,
 } from './mappers.js';
 
 export {
@@ -29,10 +42,24 @@ export {
   type ReviewPublicationRecord,
   type ReviewFeedbackRecord,
   type RepoIndexRecord,
+  type RepoMemoryEmbeddingRecord,
   type RepoGotchaRecord,
   type UpsertGotchaInput,
   type CreateReviewStateStoreOptions,
   type CreateWebhookDeliveryInput,
   type CreateReviewRunInput,
   type ReviewStateStore,
+  type GovernedMemoryRecord,
+  type SuppressionRecord,
+  type ExemplarRecord,
+  type TrackedFindingRecord,
+  type TrackedFindingState,
+  type FindingObservationRecord,
+  type ReviewWorkUnitRecord,
+  type WorkUnitStatus,
+  type DiffMode,
+  type DiffFallbackReason,
+  type PublicationProjectionRecord,
+  type ProjectionCommentType,
+  type ProjectionStatus,
 } from './store.js';

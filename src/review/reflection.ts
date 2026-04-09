@@ -1,4 +1,9 @@
 import type { ReviewFinding } from './contracts.js';
+import {
+  parseVerificationOutcomes as parseVerifierOutcomes,
+  verifyFindings,
+  type VerificationOutcome,
+} from './finding-verifier.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -20,55 +25,12 @@ export interface ReflectionResult {
   readonly findings: ReviewFinding[];
   readonly dropped: number;
   readonly reflectionDiagnostics: string[];
-}
-
-// ---------------------------------------------------------------------------
-// Prompt templates
-// ---------------------------------------------------------------------------
-
-const REFLECTION_SYSTEM_PROMPT = `You are evaluating AI-generated code review findings for correctness and importance.
-
-For each finding, output a JSON array of objects with "index" and "score" fields.
-
-Scoring guide (0-10):
-- 0: Clearly wrong, hallucinated, or already handled in the code
-- 1-3: Style preference, subjective, or low-confidence guess
-- 4-6: Possibly valid but uncertain or low-impact
-- 7-8: Likely valid, meaningful issue
-- 9-10: Definitely valid critical bug or security issue
-
-Rules:
-- If a finding suggests adding comments/docstrings/types, score 0
-- If the existing code already handles the concern, score 0
-- Reserve 8+ for issues with clear trigger scenarios
-- An issue that COULD be a problem but you're uncertain → score 3-4
-- Score each finding independently
-
-Return ONLY a JSON array. Example: [{"index": 0, "score": 7}, {"index": 1, "score": 2}]`;
-
-const MAX_DIFF_CHARS = 50_000;
-
-function buildUserPrompt(findings: readonly ReviewFinding[], diff: string): string {
-  const lines: string[] = [`Here are ${findings.length} findings to evaluate:\n`];
-
-  for (let i = 0; i < findings.length; i++) {
-    const f = findings[i]!;
-    lines.push(`Finding ${i}:`);
-    lines.push(`  Path: ${f.path}`);
-    lines.push(`  Line: ${f.line}`);
-    lines.push(`  Severity: ${f.severity}`);
-    lines.push(`  Title: ${f.title}`);
-    lines.push(`  Body: ${f.body}`);
-    lines.push('');
-  }
-
-  const truncatedDiff = diff.length > MAX_DIFF_CHARS ? diff.slice(0, MAX_DIFF_CHARS) : diff;
-  lines.push('Diff context:');
-  lines.push(truncatedDiff);
-  lines.push('');
-  lines.push(`Score each finding 0-10. Return JSON array of {index, score}.`);
-
-  return lines.join('\n');
+  readonly verifierFindings?: readonly {
+    readonly finding: ReviewFinding;
+    readonly outcome: VerificationOutcome['outcome'];
+    readonly reason?: string;
+    readonly evidence?: string;
+  }[];
 }
 
 // ---------------------------------------------------------------------------
@@ -80,11 +42,19 @@ interface ScoreEntry {
   score: number;
 }
 
-/**
- * Attempt to extract a JSON array of `{index, score}` objects from the LLM
- * response.  Tolerates markdown fences, leading prose, and trailing text.
- */
-function parseScores(raw: string): ScoreEntry[] | null {
+export interface ParsedReflectionResponseEntry {
+  readonly index: number;
+  readonly score: number;
+  readonly verificationOutcome?: VerificationOutcome['outcome'];
+}
+
+export interface ParseReflectionResponseOptions {
+  readonly mode: 'score' | 'verification';
+  readonly threshold: number;
+  readonly findingCount?: number;
+}
+
+function extractJsonArrayTexts(raw: string): string[] {
   // Strip markdown fences if present
   let text = raw.trim();
   const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/.exec(text);
@@ -92,38 +62,158 @@ function parseScores(raw: string): ScoreEntry[] | null {
     text = fenceMatch[1]!.trim();
   }
 
-  // Try to locate the outermost JSON array
-  const arrayStart = text.indexOf('[');
-  const arrayEnd = text.lastIndexOf(']');
-  if (arrayStart === -1 || arrayEnd === -1 || arrayEnd <= arrayStart) {
-    return null;
-  }
+  const candidates: string[] = [];
 
-  try {
-    const parsed: unknown = JSON.parse(text.slice(arrayStart, arrayEnd + 1));
-    if (!Array.isArray(parsed)) return null;
-
-    const entries: ScoreEntry[] = [];
-    for (const item of parsed) {
-      if (
-        typeof item === 'object' &&
-        item !== null &&
-        'index' in item &&
-        'score' in item &&
-        typeof (item as Record<string, unknown>).index === 'number' &&
-        typeof (item as Record<string, unknown>).score === 'number'
-      ) {
-        entries.push({
-          index: (item as Record<string, unknown>).index as number,
-          score: (item as Record<string, unknown>).score as number,
-        });
-      }
+  for (let start = 0; start < text.length; start++) {
+    if (text[start] !== '[') {
+      continue;
     }
 
-    return entries.length > 0 ? entries : null;
-  } catch {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+
+    for (let end = start; end < text.length; end++) {
+      const char = text[end]!;
+
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+          continue;
+        }
+        if (char === '\\') {
+          escaped = true;
+          continue;
+        }
+        if (char === '"') {
+          inString = false;
+        }
+        continue;
+      }
+
+      if (char === '"') {
+        inString = true;
+        continue;
+      }
+
+      if (char === '[') {
+        depth += 1;
+        continue;
+      }
+
+      if (char === ']') {
+        depth -= 1;
+        if (depth === 0) {
+          candidates.push(text.slice(start, end + 1));
+          break;
+        }
+      }
+    }
+  }
+
+  return candidates;
+}
+
+function parseJsonArray(raw: string): unknown[] | null {
+  for (const jsonArrayText of extractJsonArrayTexts(raw)) {
+    try {
+      const parsed: unknown = JSON.parse(jsonArrayText);
+      if (Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return null;
+}
+
+function isScoreEntry(item: unknown): item is ScoreEntry {
+  return (
+    typeof item === 'object' &&
+    item !== null &&
+    'index' in item &&
+    'score' in item &&
+    typeof (item as Record<string, unknown>).index === 'number' &&
+    typeof (item as Record<string, unknown>).score === 'number'
+  );
+}
+
+function hasUniqueValidIndices(
+  entries: readonly { index: number }[],
+  findingCount?: number,
+): boolean {
+  const seen = new Set<number>();
+  for (const entry of entries) {
+    if (!Number.isInteger(entry.index) || entry.index < 0) {
+      return false;
+    }
+    if (findingCount !== undefined && entry.index >= findingCount) {
+      return false;
+    }
+    if (seen.has(entry.index)) {
+      return false;
+    }
+    seen.add(entry.index);
+  }
+  return true;
+}
+
+export function parseVerificationOutcomes(raw: string): VerificationOutcome[] | null {
+  return parseVerifierOutcomes(raw);
+}
+
+function parseVerificationOutcomesForFindingCount(
+  raw: string,
+  findingCount?: number,
+): VerificationOutcome[] | null {
+  return parseVerifierOutcomes(raw, findingCount);
+}
+
+export function parseReflectionResponse(
+  raw: string,
+  options: ParseReflectionResponseOptions,
+): ParsedReflectionResponseEntry[] | null {
+  if (options.mode === 'score') {
+    return parseScores(raw);
+  }
+
+  const verifierOutcomes = parseVerificationOutcomesForFindingCount(raw, options.findingCount);
+  if (!verifierOutcomes) {
     return null;
   }
+
+  return verifierOutcomes.map((entry) => ({
+    index: entry.index,
+    score: entry.outcome === 'unsupported' ? options.threshold - 1 : options.threshold,
+    verificationOutcome: entry.outcome,
+  }));
+}
+
+/**
+ * Attempt to extract a JSON array of `{index, score}` objects from the LLM
+ * response.  Tolerates markdown fences, leading prose, and trailing text.
+ */
+function parseScores(raw: string): ScoreEntry[] | null {
+  for (const jsonArrayText of extractJsonArrayTexts(raw)) {
+    try {
+      const parsed: unknown = JSON.parse(jsonArrayText);
+      if (!Array.isArray(parsed)) {
+        continue;
+      }
+      if (parsed.length === 0) {
+        continue;
+      }
+      if (parsed.every(isScoreEntry)) {
+        return parsed;
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -151,46 +241,28 @@ export async function reflectOnFindings(
     return { findings: [], dropped: 0, reflectionDiagnostics: ['No findings to reflect on.'] };
   }
 
-  // Build prompt and call the LLM
-  const userPrompt = buildUserPrompt(findings, diff);
-  let rawResponse: string;
+  const verifierResult = await verifyFindings(findings, diff, { llmCall: options.llmCall });
+  diagnostics.push(...verifierResult.diagnostics);
 
-  try {
-    rawResponse = await options.llmCall({
-      system: REFLECTION_SYSTEM_PROMPT,
-      user: userPrompt,
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    diagnostics.push(`Reflection LLM call failed: ${message}. Returning all findings unchanged.`);
+  if (!verifierResult.outcomes) {
     return {
-      findings: findings.slice(0, maxFindings) as ReviewFinding[],
-      dropped: Math.max(0, findings.length - maxFindings),
+      findings: findings.slice() as ReviewFinding[],
+      dropped: 0,
       reflectionDiagnostics: diagnostics,
     };
   }
 
-  // Parse scores
-  const scores = parseScores(rawResponse);
-
-  if (!scores) {
-    diagnostics.push(
-      'Failed to parse reflection scores from LLM response. Returning all findings unchanged.',
-    );
-    return {
-      findings: findings.slice(0, maxFindings) as ReviewFinding[],
-      dropped: Math.max(0, findings.length - maxFindings),
-      reflectionDiagnostics: diagnostics,
-    };
-  }
-
-  diagnostics.push(`Parsed ${scores.length} score(s) from reflection response.`);
+  const parsedResponse: ParsedReflectionResponseEntry[] = verifierResult.outcomes.map((entry) => ({
+    index: entry.index,
+    score: entry.outcome === 'unsupported' ? threshold - 1 : threshold,
+    verificationOutcome: entry.outcome,
+  }));
 
   // Build a score map (index → score). Findings without a score are kept with
   // a neutral score equal to the threshold so they survive filtering but sort
   // below explicitly-scored items.
   const scoreMap = new Map<number, number>();
-  for (const entry of scores) {
+  for (const entry of parsedResponse) {
     scoreMap.set(entry.index, entry.score);
   }
 
@@ -201,16 +273,20 @@ export async function reflectOnFindings(
     hadScore: scoreMap.has(idx),
   }));
 
-  // Filter by threshold
+  // Filter by threshold while preserving original finding order.
   const surviving = scored.filter((s) => s.score >= threshold);
   const droppedCount = findings.length - surviving.length;
 
   if (droppedCount > 0) {
-    diagnostics.push(`Dropped ${droppedCount} finding(s) below score threshold ${threshold}.`);
+    const usedVerifierOutcomes = parsedResponse.some(
+      (entry) => entry.verificationOutcome !== undefined,
+    );
+    diagnostics.push(
+      usedVerifierOutcomes
+        ? `Dropped ${droppedCount} finding(s) based on verifier outcome.`
+        : `Dropped ${droppedCount} finding(s) below score threshold ${threshold}.`,
+    );
   }
-
-  // Sort by score descending (higher = more important)
-  surviving.sort((a, b) => b.score - a.score);
 
   // Cap at maxFindings
   const capped = surviving.slice(0, maxFindings);
@@ -223,5 +299,17 @@ export async function reflectOnFindings(
     findings: capped.map((s) => s.finding) as ReviewFinding[],
     dropped: droppedCount + cappedExtra,
     reflectionDiagnostics: diagnostics,
+    verifierFindings: capped.map((survivingFinding) => {
+      const verifierOutcome = verifierResult.outcomes!.find(
+        (entry) => entry.index === findings.indexOf(survivingFinding.finding),
+      )!;
+
+      return {
+        finding: survivingFinding.finding,
+        outcome: verifierOutcome.outcome,
+        ...(verifierOutcome.reason !== undefined && { reason: verifierOutcome.reason }),
+        ...(verifierOutcome.evidence !== undefined && { evidence: verifierOutcome.evidence }),
+      };
+    }),
   };
 }

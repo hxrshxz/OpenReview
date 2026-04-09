@@ -1,10 +1,14 @@
 import { createHash } from 'node:crypto';
-import type { ReviewFinding } from './contracts.js';
+import type { FindingIdentity, ReviewFinding } from './contracts.js';
 
 /**
  * Generate a stable fingerprint for a review finding.
  *
- * The fingerprint is designed to survive:
+ * When a structured {@link FindingIdentity} is provided, the fingerprint is
+ * derived from its `composite` field (truncated to 16 hex chars) so that the
+ * result is based on the richer identity computation.
+ *
+ * Without an identity, the function falls back to the legacy approach:
  * - Line number changes (not included)
  * - Body text variation between LLM runs (not included)
  * - Minor whitespace differences (normalized)
@@ -14,7 +18,11 @@ import type { ReviewFinding } from './contracts.js';
  * - Severity changes (fundamentally different assessment)
  * - Title changes significantly (different finding)
  */
-export function fingerprintFinding(finding: ReviewFinding): string {
+export function fingerprintFinding(finding: ReviewFinding, identity?: FindingIdentity): string {
+  if (identity) {
+    return identity.composite.slice(0, 16);
+  }
+
   const normalized = [
     finding.path.toLowerCase(),
     finding.severity,

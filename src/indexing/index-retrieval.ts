@@ -1,4 +1,5 @@
 import type { RepoIndexNode, RepoIndexRecord } from '../review/contracts.js';
+import { rankCodebaseContextNodes, type RepoFileCoChangeScore } from '../shared/file-ordering.js';
 
 export interface IndexRetrievalResult {
   readonly relevantNodes: readonly RepoIndexNode[];
@@ -62,7 +63,6 @@ export function findMatchingNodes(
           results.push(sibling);
         }
       }
-      return true;
     }
 
     // Recurse into children to find deeper matches
@@ -81,12 +81,61 @@ export function findMatchingNodes(
   return results;
 }
 
+function collectNodesByPath(root: RepoIndexNode): Map<string, RepoIndexNode> {
+  const nodes = new Map<string, RepoIndexNode>();
+
+  function walk(node: RepoIndexNode): void {
+    nodes.set(node.path, node);
+    for (const child of node.children ?? []) {
+      walk(child);
+    }
+  }
+
+  walk(root);
+  return nodes;
+}
+
+function collectImportNeighbors(
+  root: RepoIndexNode,
+  changedPaths: readonly string[],
+  knownPaths: ReadonlySet<string>,
+): RepoIndexNode[] {
+  const nodesByPath = collectNodesByPath(root);
+  const neighbors: RepoIndexNode[] = [];
+  const changedSet = new Set(changedPaths);
+
+  for (const changedPath of changedPaths) {
+    const changedNode = nodesByPath.get(changedPath);
+    for (const importPath of changedNode?.imports ?? []) {
+      if (knownPaths.has(importPath)) {
+        continue;
+      }
+      const importNode = nodesByPath.get(importPath);
+      if (importNode) {
+        neighbors.push(importNode);
+      }
+    }
+  }
+
+  for (const node of nodesByPath.values()) {
+    if (knownPaths.has(node.path) || changedSet.has(node.path)) {
+      continue;
+    }
+    if (node.imports?.some((importPath) => changedSet.has(importPath))) {
+      neighbors.push(node);
+    }
+  }
+
+  return neighbors;
+}
+
 /** Retrieve relevant codebase context from a pre-built index tree. */
 export function retrieveRelevantContext(options: {
   readonly indexRecord: RepoIndexRecord | null;
   readonly changedPaths: readonly string[];
   readonly currentHeadSha: string;
   readonly maxNodes?: number | undefined;
+  readonly coChangeScores?: readonly RepoFileCoChangeScore[];
 }): IndexRetrievalResult {
   const { indexRecord, changedPaths, currentHeadSha } = options;
   const maxNodes = options.maxNodes ?? DEFAULT_MAX_NODES;
@@ -95,8 +144,7 @@ export function retrieveRelevantContext(options: {
     return { ...EMPTY_RESULT, headSha: indexRecord?.headSha ?? '' };
   }
 
-  const indexStatus: 'ready' | 'stale' =
-    indexRecord.headSha === currentHeadSha ? 'ready' : 'stale';
+  const indexStatus: 'ready' | 'stale' = indexRecord.headSha === currentHeadSha ? 'ready' : 'stale';
 
   let tree: RepoIndexNode;
   try {
@@ -117,6 +165,8 @@ export function retrieveRelevantContext(options: {
   const parentDirs = new Set(changedPaths.map(getParentPath).filter(Boolean));
 
   const matched = findMatchingNodes(tree, changedSet, parentDirs);
+  const matchedPaths = new Set(matched.map((node) => node.path));
+  matched.push(...collectImportNeighbors(tree, changedPaths, matchedPaths));
 
   // Deduplicate by path (parent walk + sibling collection may overlap)
   const seen = new Set<string>();
@@ -128,7 +178,13 @@ export function retrieveRelevantContext(options: {
     }
   }
 
-  const limited = unique.slice(0, maxNodes);
+  const ranked = rankCodebaseContextNodes({
+    candidates: unique,
+    changedPaths,
+    ...(options.coChangeScores ? { coChangeScores: options.coChangeScores } : {}),
+  });
+
+  const limited = ranked.slice(0, maxNodes);
   const matchedDirectCount = limited.filter((n) => changedSet.has(n.path)).length;
 
   return {

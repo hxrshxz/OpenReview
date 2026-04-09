@@ -3,7 +3,14 @@ import crypto from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildServerRuntime } from '../../src/http/server.js';
-import { createReviewEngine, type ReviewResult } from '../../src/review/review-engine.js';
+import {
+  REVIEW_OUTPUT_CONTRACT,
+  compileAnthropicToolInputSchema,
+  compileGeminiResponseSchema,
+  compileOpenAIJsonSchema,
+} from '../../src/review/output-contract.js';
+import type { ReviewModelResult } from '../../src/review/contracts.js';
+import { createReviewEngine } from '../../src/review/review-engine.js';
 import { makeTestEnv } from '../support/env.js';
 
 function sign(secret: string, body: string): string {
@@ -13,19 +20,23 @@ function sign(secret: string, body: string): string {
 describe('M005/S03 review contract wave', () => {
   it('propagates repo-config security mode into the shared review request and prompt while remaining compatible with providers that omit the new optional fields', async () => {
     const env = makeTestEnv({ DATABASE_PATH: ':memory:' });
+    let seenRequest: any;
+    let seenPrompt: any;
     const provider = {
       name: 'stub-provider',
       model: 'stub-model',
-      review: vi.fn(async ({ request, prompt }: { request: any; prompt: { user: string } }): Promise<ReviewResult> => {
-        expect(request.reviewPolicy?.security?.mode).toBe('security');
-        expect(prompt.user).toContain('Security mode: security');
+      review: vi.fn(
+        async ({ request, prompt }: { request: any; prompt: any }): Promise<ReviewModelResult> => {
+          seenRequest = request;
+          seenPrompt = prompt;
 
-        return {
-          outcome: 'neutral',
-          summary: 'No actionable security issues found in the changed lines.',
-          findings: [],
-        };
-      }),
+          return {
+            outcome: 'neutral',
+            summary: 'No actionable security issues found in the changed lines.',
+            findings: [],
+          };
+        },
+      ),
     };
 
     const summaryClient = {
@@ -47,15 +58,34 @@ describe('M005/S03 review contract wave', () => {
             body: 'security-mode fixture',
             headSha: 'abc123def456',
           }),
-          listPullRequestFiles: vi.fn().mockResolvedValue([
-            { path: 'src/github/webhook-handler.ts', additions: 4, deletions: 1 },
-          ]),
-          getPullRequestDiff: vi.fn().mockResolvedValue('diff --git a/src/github/webhook-handler.ts b/src/github/webhook-handler.ts\n@@ -1 +1 @@\n-a\n+b\n'),
-          getRepositoryContent: vi.fn().mockResolvedValue([
-            'instructions: Focus on auth and webhook trust boundaries.',
-            'security:',
-            '  mode: security',
-          ].join('\n')),
+          listPullRequestFiles: vi
+            .fn()
+            .mockResolvedValue([
+              { path: 'src/github/webhook-handler.ts', additions: 4, deletions: 1 },
+            ]),
+          getPullRequestDiff: vi
+            .fn()
+            .mockResolvedValue(
+              [
+                'diff --git a/src/github/webhook-handler.ts b/src/github/webhook-handler.ts',
+                'index 1111111..2222222 100644',
+                '--- a/src/github/webhook-handler.ts',
+                '+++ b/src/github/webhook-handler.ts',
+                '@@ -1 +1,2 @@',
+                '-a',
+                '+b',
+                '+verify(rawBody)',
+              ].join('\n'),
+            ),
+          getRepositoryContent: vi
+            .fn()
+            .mockResolvedValue(
+              [
+                'instructions: Focus on auth and webhook trust boundaries.',
+                'security:',
+                '  mode: security',
+              ].join('\n'),
+            ),
         }),
       },
       publisherClientFactory: {
@@ -89,6 +119,15 @@ describe('M005/S03 review contract wave', () => {
 
       expect(response.statusCode).toBe(202);
       expect(provider.review).toHaveBeenCalledTimes(1);
+      expect(seenRequest.reviewPolicy?.security?.mode).toBe('security');
+      expect(seenPrompt.user).toContain('Security mode: security');
+      expect(seenPrompt.responseSchema).toBe(REVIEW_OUTPUT_CONTRACT);
+      expect(seenPrompt.user).toContain('- src/github/webhook-handler.ts (+4 / -1)');
+      expect(seenPrompt.structuredOutput).toEqual({
+        openai: compileOpenAIJsonSchema(),
+        anthropic: compileAnthropicToolInputSchema(),
+        gemini: compileGeminiResponseSchema(),
+      });
       expect(summaryClient.createIssueComment).not.toHaveBeenCalled();
       expect(summaryClient.updateIssueComment).not.toHaveBeenCalled();
     } finally {

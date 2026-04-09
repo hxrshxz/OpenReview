@@ -16,17 +16,46 @@ export interface CreateReviewProviderOptions {
   readonly logger?: Logger;
 }
 
-export function createReviewProviderFromEnv({ env, fetch, logger }: CreateReviewProviderOptions): ReviewProvider {
+const STRUCTURED_OUTPUT_PROVIDER_NAMES = new Set(['openai']);
+const STRUCTURED_OUTPUT_BASE_URL_PATTERNS = [/^https:\/\/api\.openai\.com(?:\/|$)/i];
+
+function supportsOpenAICompatibleStructuredOutputs(env: {
+  readonly OPENAI_COMPAT_PROVIDER_NAME?: string | undefined;
+  readonly OPENAI_COMPAT_BASE_URL?: string | undefined;
+}): boolean {
+  const providerName = env.OPENAI_COMPAT_PROVIDER_NAME?.trim().toLowerCase();
+  if (providerName && STRUCTURED_OUTPUT_PROVIDER_NAMES.has(providerName)) {
+    return true;
+  }
+
+  const baseUrl = env.OPENAI_COMPAT_BASE_URL?.trim();
+  if (!baseUrl) {
+    return false;
+  }
+
+  return STRUCTURED_OUTPUT_BASE_URL_PATTERNS.some((pattern) => pattern.test(baseUrl));
+}
+
+export function createReviewProviderFromEnv({
+  env,
+  fetch,
+  logger,
+}: CreateReviewProviderOptions): ReviewProvider {
   switch (env.OPENREVIEW_PROVIDER) {
     case 'openrouter':
       return createOpenRouterProvider({ env, ...(fetch ? { fetch } : {}) });
     case 'openai-compatible':
-      return createOpenAICompatibleProvider({ env, ...(fetch ? { fetch } : {}) });
+      return createOpenAICompatibleProvider({
+        env,
+        supportsStructuredOutputs: supportsOpenAICompatibleStructuredOutputs(env),
+        ...(fetch ? { fetch } : {}),
+      });
     case 'anthropic':
       return createAnthropicProvider({ env, ...(fetch ? { fetch } : {}) });
     case 'gemini':
       logger?.warn('provider.gemini.api_key_in_url', {
-        detail: 'Gemini provider sends the API key as a URL query parameter per Google API conventions. Ensure network logs are not exposed.',
+        detail:
+          'Gemini provider sends the API key as a URL query parameter per Google API conventions. Ensure network logs are not exposed.',
       });
       return createGeminiProvider({ env, ...(fetch ? { fetch } : {}) });
     case 'openai':
@@ -37,6 +66,7 @@ export function createReviewProviderFromEnv({ env, fetch, logger }: CreateReview
           OPENAI_COMPAT_BASE_URL: 'https://api.openai.com/v1',
           OPENAI_COMPAT_PROVIDER_NAME: 'openai',
         },
+        supportsStructuredOutputs: true,
         ...(fetch ? { fetch } : {}),
       });
     case 'ollama':
@@ -47,6 +77,7 @@ export function createReviewProviderFromEnv({ env, fetch, logger }: CreateReview
           OPENAI_COMPAT_BASE_URL: env.OLLAMA_BASE_URL,
           OPENAI_COMPAT_PROVIDER_NAME: 'ollama',
         },
+        supportsStructuredOutputs: false,
         ...(fetch ? { fetch } : {}),
       });
     case 'lm-studio':
@@ -57,6 +88,7 @@ export function createReviewProviderFromEnv({ env, fetch, logger }: CreateReview
           OPENAI_COMPAT_BASE_URL: env.LM_STUDIO_BASE_URL,
           OPENAI_COMPAT_PROVIDER_NAME: 'lm-studio',
         },
+        supportsStructuredOutputs: false,
         ...(fetch ? { fetch } : {}),
       });
     case 'llamacpp':
@@ -67,6 +99,7 @@ export function createReviewProviderFromEnv({ env, fetch, logger }: CreateReview
           OPENAI_COMPAT_BASE_URL: env.LLAMACPP_BASE_URL,
           OPENAI_COMPAT_PROVIDER_NAME: 'llamacpp',
         },
+        supportsStructuredOutputs: false,
         ...(fetch ? { fetch } : {}),
       });
     case 'bedrock':

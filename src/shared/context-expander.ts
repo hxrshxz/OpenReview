@@ -36,6 +36,8 @@ const ENCLOSING_NODE_TYPES = new Set([
   // Classes
   'class_declaration',
   'class_definition',
+  'interface_declaration',
+  'type_alias_declaration',
   'impl_item', // Rust
   // Other scopes
   'export_statement', // TypeScript/JS
@@ -45,7 +47,7 @@ const ENCLOSING_NODE_TYPES = new Set([
  * Minimal tree-sitter node interface — matches web-tree-sitter's SyntaxNode shape
  * without importing the package at the type level.
  */
-interface TSNode {
+export interface TSNode {
   readonly type: string;
   readonly startPosition: { row: number; column: number };
   readonly endPosition: { row: number; column: number };
@@ -58,14 +60,14 @@ interface TSNode {
 /**
  * Minimal tree-sitter tree interface.
  */
-interface TSTree {
+export interface TSTree {
   readonly rootNode: TSNode;
 }
 
 /**
  * Minimal parser interface — matches what tree-sitter-loader.ts exposes.
  */
-interface TSParser {
+export interface TSParser {
   parse(input: string): TSTree;
 }
 
@@ -73,14 +75,14 @@ interface TSParser {
  * Expected shape of the getParserForFile function from tree-sitter-loader.
  * Returns null when the file's language is not supported.
  */
-type GetParserForFile = (filePath: string) => Promise<TSParser | null>;
+export type GetParserForFile = (filePath: string) => Promise<TSParser | null>;
 
 /**
  * Dynamically load getParserForFile from the tree-sitter-loader module.
  * Returns null when the loader module is unavailable (tree-sitter not installed,
  * WASM binaries missing, etc.) so the caller can fall back gracefully.
  */
-async function loadGetParserForFile(): Promise<GetParserForFile | null> {
+export async function loadGetParserForFile(): Promise<GetParserForFile | null> {
   try {
     const mod = (await import('../shared/tree-sitter-loader.js')) as {
       getParserForFile?: GetParserForFile;
@@ -234,6 +236,32 @@ interface EnclosingScope {
   readonly node: TSNode;
 }
 
+export interface EnclosingScopeInfo {
+  readonly node: TSNode;
+  readonly name: string | null;
+  readonly range: { start: number; end: number };
+}
+
+export function findEnclosingScopeForLines(
+  rootNode: TSNode,
+  startLine: number,
+  endLine: number,
+): EnclosingScopeInfo | null {
+  const enclosing = findSmallestEnclosingScope(rootNode, startLine - 1, endLine - 1);
+  if (enclosing === null) {
+    return null;
+  }
+
+  return {
+    node: enclosing.node,
+    name: extractSymbolName(enclosing.node),
+    range: {
+      start: enclosing.node.startPosition.row + 1,
+      end: enclosing.node.endPosition.row + 1,
+    },
+  };
+}
+
 /**
  * Walk the AST depth-first, finding the smallest ENCLOSING_NODE_TYPES node
  * that fully contains the given row range.
@@ -278,7 +306,7 @@ function findSmallestEnclosingScope(
  * Looks for the first `identifier` or `property_identifier` child to build
  * a label like "function login" or "class AuthService".
  */
-function extractSymbolName(node: TSNode): string | null {
+export function extractSymbolName(node: TSNode): string | null {
   const kind = humanReadableKind(node.type);
 
   for (let i = 0; i < node.namedChildCount; i++) {
@@ -337,6 +365,10 @@ function humanReadableKind(nodeType: string): string | null {
     case 'class_declaration':
     case 'class_definition':
       return 'class';
+    case 'interface_declaration':
+      return 'interface';
+    case 'type_alias_declaration':
+      return 'type';
     case 'impl_item':
       return 'impl';
     case 'export_statement':

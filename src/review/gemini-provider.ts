@@ -14,7 +14,7 @@ import {
   withDiagnostics,
   withProviderDefaults,
 } from './provider-helpers.js';
-import { parseReviewResult } from './schema.js';
+import { parseModelReviewResult } from './schema.js';
 import { withRetry, HttpStatusError } from '../shared/retry.js';
 
 const DEFAULT_TIMEOUT_MS = 360_000;
@@ -38,10 +38,12 @@ interface GeminiResponse {
 }
 
 export interface GeminiProviderOptions {
-  readonly env: Pick<Env, 'GEMINI_API_KEY' | 'GEMINI_MODEL'> | {
-    readonly GEMINI_API_KEY?: string;
-    readonly GEMINI_MODEL?: string;
-  };
+  readonly env:
+    | Pick<Env, 'GEMINI_API_KEY' | 'GEMINI_MODEL'>
+    | {
+        readonly GEMINI_API_KEY?: string;
+        readonly GEMINI_MODEL?: string;
+      };
   readonly fetch?: typeof fetch;
   readonly timeoutMs?: number;
   readonly maxRetries?: number;
@@ -107,6 +109,7 @@ class GeminiReviewProvider implements ReviewProvider {
                 generationConfig: {
                   temperature: 0,
                   responseMimeType: 'application/json',
+                  responseJsonSchema: prompt.structuredOutput.gemini,
                 },
                 safetySettings: [
                   { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
@@ -122,8 +125,14 @@ class GeminiReviewProvider implements ReviewProvider {
 
             if (!response.ok) {
               const headers: Record<string, string> = {};
-              response.headers.forEach((value, key) => { headers[key] = value; });
-              throw new HttpStatusError(response.status, `Gemini returned HTTP ${response.status}`, headers);
+              response.headers.forEach((value, key) => {
+                headers[key] = value;
+              });
+              throw new HttpStatusError(
+                response.status,
+                `Gemini returned HTTP ${response.status}`,
+                headers,
+              );
             }
 
             return response;
@@ -146,7 +155,7 @@ class GeminiReviewProvider implements ReviewProvider {
       }
 
       try {
-        const parsed = parseReviewResult(JSON.parse(stripMarkdownFence(content)));
+        const parsed = parseModelReviewResult(JSON.parse(stripMarkdownFence(content)));
         const providerDiagnostics: ReviewDiagnostics = {
           provider: this.name,
           model: this.model,
@@ -188,9 +197,7 @@ class GeminiReviewProvider implements ReviewProvider {
     return null;
   }
 
-  private toGeminiUsage(
-    usageMetadata: GeminiResponse['usageMetadata'],
-  ): ReviewUsage | undefined {
+  private toGeminiUsage(usageMetadata: GeminiResponse['usageMetadata']): ReviewUsage | undefined {
     if (!usageMetadata) {
       return undefined;
     }

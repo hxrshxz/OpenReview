@@ -1,51 +1,20 @@
-/** File patterns excluded by default — lock files, generated artifacts, binary assets */
-export const DEFAULT_EXCLUDED_PATTERNS: readonly string[] = [
-  'package-lock.json',
-  'yarn.lock',
-  'pnpm-lock.yaml',
-  'bun.lockb',
-  'Gemfile.lock',
-  'Cargo.lock',
-  'poetry.lock',
-  'composer.lock',
-  'go.sum',
-  '*.min.js',
-  '*.min.css',
-  '*.map',
-  '*.snap',
-  '*.svg',
-  '*.png',
-  '*.jpg',
-  '*.jpeg',
-  '*.gif',
-  '*.ico',
-  '*.webp',
-  '*.woff',
-  '*.woff2',
-  '*.ttf',
-  '*.eot',
-  '*.mp3',
-  '*.mp4',
-  '*.pdf',
-  '*.zip',
-  '*.tar.gz',
-  '*.tgz',
-  '*.generated.*',
-  '*.pb.go',
-  '*.pb.ts',
-];
+import {
+  decideExclusionPolicy,
+  DEFAULT_EXCLUDED_PATTERNS,
+  type ExclusionDecision,
+  type ExclusionPolicyInput,
+} from './exclusion-policy.js';
 
-export function isDefaultExcluded(filePath: string): boolean {
-  const basename = filePath.split('/').pop() ?? filePath;
-  return DEFAULT_EXCLUDED_PATTERNS.some((pattern) => {
-    if (pattern.startsWith('*') && pattern.includes('.', 1)) {
-      // Glob-like extension match: *.min.js, *.map, etc.
-      const suffix = pattern.slice(1); // e.g., '.min.js'
-      return basename.endsWith(suffix);
-    }
-    // Exact basename match: package-lock.json, yarn.lock, etc.
-    return basename === pattern;
-  });
+export { DEFAULT_EXCLUDED_PATTERNS };
+
+export function getDefaultExclusionDecision(
+  input: string | ExclusionPolicyInput,
+): ExclusionDecision {
+  return decideExclusionPolicy(typeof input === 'string' ? { filePath: input } : input);
+}
+
+export function isDefaultExcluded(input: string | ExclusionPolicyInput): boolean {
+  return !getDefaultExclusionDecision(input).include;
 }
 
 /**
