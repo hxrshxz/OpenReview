@@ -1,144 +1,64 @@
 # OpenReview
 
-> Production-grade AI code review — unified pipeline, self-reflection, tree-sitter context, and persistent memory.
+**AI code review that shows up where developers work: on the pull request.**
 
-![CI](https://github.com/hxrshxz/OpenReview/actions/workflows/ci.yml/badge.svg)
+OpenReview reads a PR diff, checks it for correctness and security issues, then publishes a readable summary and file-specific findings on GitHub. The same review engine also runs locally from the CLI.
+
+[![CI](https://github.com/hxrshxz/OpenReview/actions/workflows/ci.yml/badge.svg)](https://github.com/hxrshxz/OpenReview/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![npm version](https://img.shields.io/npm/v/openrev.svg)](https://www.npmjs.com/package/openrev)
 [![Node >=20](https://img.shields.io/badge/node-%3E%3D20-green?style=flat-square)](https://nodejs.org)
-[![TypeScript 5.8](https://img.shields.io/badge/TypeScript-5.8-3178c6?style=flat-square)](https://www.typescriptlang.org)
 
----
+## See it working
 
-**Is this for you?**
+This is OpenReview's analysis on a [real payment processor pull request (#7)](https://github.com/hxrshxz/OpenReview/pull/7). It identifies three concrete risks, gives their severity and file locations, and explains why they matter. **Click any screenshot to view it at full size.**
 
-| Scenario | Fit |
-|---|---|
-| Automated, structured LLM review on every PR | ✅ |
-| Local CLI review with no GitHub App | ✅ |
-| 11 LLM providers including local/offline | ✅ |
-| Self-improving — learns from feedback over time | ✅ |
-| Human-in-the-loop review workflow | ❌ (wrong tool) |
+<a href="docs/assets/openreview-payment-analysis.png"><img src="docs/assets/openreview-payment-analysis.png" alt="OpenReview analysis posted on payment processor PR #7, with summary, risk assessment, and three findings" width="100%"></a>
 
----
+**What the review catches:** an idempotency check that disappears after a restart, a webhook signature format assumption, and missing handling for network failures. The screenshot shows the actual comment published on the PR.
 
-## How it works
+### From pull request to review
 
-```
-  ┌─────────────────────────────┐     ┌─────────────────────────────┐
-  │      GitHub App Path        │     │         CLI Path             │
-  │                             │     │                              │
-  │  GitHub Webhook             │     │  openrev review --staged     │
-  │   pull_request.opened       │     │  openrev review --committed  │
-  │   issue_comment (/openrev)  │     │  openrev review --all        │
-  │         │                   │     │         │                    │
-  │  Fastify Server             │     │  git-diff.ts                 │
-  │   HMAC-SHA256 verify        │     │  local-review-request.ts     │
-  │   delivery dedup            │     │         │                    │
-  │         │                   │     │         │                    │
-  │  review-runner.ts           │     │         │                    │
-  │   dedup by repo+PR+sha      │     │         │                    │
-  │   build ReviewRequest       │     │         │                    │
-  │    ├─ diff + file list      │     │         │                    │
-  │    ├─ .openreview.yml       │     │         │                    │
-  │    ├─ repo memory (BM25)    │     │         │                    │
-  │    └─ gotchas + rules       │     │         │                    │
-  └──────────────┬──────────────┘     └─────────┬────────────────────┘
-                 │                              │
-                 └──────────────┬───────────────┘
-                                │
-                                ▼
-  ╔═══════════════════════════════════════════════════════════════════╗
-  ║               Unified Review Pipeline                             ║
-  ║               src/review/review-pipeline.ts                       ║
-  ║                                                                   ║
-  ║  Stage 1  filterFiles        35 exclusion patterns               ║
-  ║           (lock files, images, generated code, fonts...)          ║
-  ║                │                                                  ║
-  ║  Stage 2  preprocessDiff     char cap + LLM-friendly format       ║
-  ║           ---new_hunk--- / ---old_hunk--- with line numbers       ║
-  ║                │                                                  ║
-  ║  Stage 3  enrichContext      tree-sitter function expansion        ║
-  ║           expand diff hunks to enclosing function boundaries       ║
-  ║           (3× cap per LAURA framework; graceful fallback)          ║
-  ║                │                                                  ║
-  ║                ├────────────────────────────────┐                 ║
-  ║                │ [parallel]                     │                 ║
-  ║  Stage 4  reviewEngine       Stage 6  scanners                   ║
-  ║           instruction-sandwich prompt           │                 ║
-  ║           TypeScript schema-in-prompt           ├─ secret-scanner ║
-  ║           → LLM call → parse → normalize        └─ dep-scanner   ║
-  ║                │               (OSV advisories) │                 ║
-  ║                └────────────────────────────────┘                 ║
-  ║                │                                                  ║
-  ║  Stage 5  selfReflect        second LLM pass scores 0–10          ║
-  ║           drop findings below threshold (default 5)               ║
-  ║           (optional; enabled when reflection LLM configured)      ║
-  ║                │                                                  ║
-  ║  Stage 7  mergeFindings      dedup scanner vs LLM findings         ║
-  ║           sort by severity (critical → nit)                       ║
-  ║                │                                                  ║
-  ║  Stage 8  qualityFilter      severity-weighted confidence gate     ║
-  ║           score = confidence_weight × severity_weight ≥ 0.3       ║
-  ║           noise pattern blocklist (9 patterns)                    ║
-  ║           hard cap: max 7 findings                                ║
-  ║                │                                                  ║
-  ║  Stage 9  fingerprint        SHA-256(path+severity+title)[0:16]   ║
-  ║           stable across line number changes + force pushes        ║
-  ║                                                                   ║
-  ╚═══════════════════════════════════════════════════════════════════╝
-                                │
-              ┌─────────────────┴──────────────────┐
-              │                                    │
-              ▼ (GitHub App)                        ▼ (CLI)
-  ┌───────────────────────────┐       ┌────────────────────────────┐
-  │   GitHub Publisher        │       │   Terminal Renderer        │
-  │                           │       │                            │
-  │   Check Run: in_progress  │       │   text  → color table      │
-  │        ↓                  │       │   json  → raw JSON stdout  │
-  │   Inline PR comments      │       │   agent → machine-readable │
-  │   (file + line)           │       │                            │
-  │        ↓                  │       │   exit 0  (clean)          │
-  │   Sticky summary comment  │       │   exit 1  (findings above  │
-  │   <!-- openreview:summary │       │           --fail-on sev.)  │
-  │   <!-- openreview:meta    │       └────────────────────────────┘
-  │     sha=...               │
-  │     fingerprints=[...]    │
-  │        ↓                  │
-  │   Check Run: conclusion   │
-  └───────────────────────────┘
-```
+1. Open a PR. GitHub sends the event to the OpenReview app.
+2. OpenReview reads the diff, project rules, and relevant repository context.
+3. The review pipeline combines model feedback with security scans, filters noise, and assigns severity.
+4. OpenReview publishes a PR summary, file-specific comments, and a Check Run.
 
----
+<details>
+<summary><strong>See the PR list and a full OpenReview review thread</strong></summary>
 
-## Memory and learning
+<p><a href="docs/assets/pr-list.png"><img src="docs/assets/pr-list.png" alt="OpenReview repository pull requests, including the payment processor and authentication demos" width="100%"></a></p>
 
-```
-  ┌──────────────────────────────────────────────────────────────────┐
-  │                   SQLite (persistent, per-repo)                   │
-  │                                                                   │
-  │  review_memory                                                    │
-  │   README, package.json, tsconfig, docs/*.md excerpts             │
-  │   → BM25-ranked retrieval at review time                         │
-  │   → top-3 sources injected as "Repo Memory" in prompt            │
-  │                                                                   │
-  │  repo_gotchas (learned from feedback)                             │
-  │   SUPPRESS  — known false positive patterns                       │
-  │   CAUTION   — areas needing extra care                            │
-  │   CONVENTION — team-specific style rules                          │
-  │   confidence: 0.0–1.0  decay: 0.95^weeks  min: 0.3               │
-  │   → injected as [IGNORE] / [ENFORCE] directives in prompt        │
-  │   → post-review: SUPPRESS findings dropped if confidence > 0.7   │
-  │                                                                   │
-  │  .openreview/rules.md  (per-repo, committed to source)            │
-  │   team-defined rules injected verbatim into system prompt         │
-  │   (capped at 2000 chars)                                          │
-  │                                                                   │
-  │  review_runs + review_feedback + review_publications              │
-  │   full lifecycle tracking: collecting→queued→reviewed             │
-  │   accepted / dismissed / false_positive signals                   │
-  └──────────────────────────────────────────────────────────────────┘
-```
+The [rate limiter PR (#3)](https://github.com/hxrshxz/OpenReview/pull/3) shows OpenReview's inline comments and full review thread:
+
+<p><a href="docs/assets/pr-review-full.png"><img src="docs/assets/pr-review-full.png" alt="Full GitHub PR thread showing OpenReview inline comments and summary" width="100%"></a></p>
+
+</details>
+
+### How it looks beside other reviewers
+
+The same payment processor PR also received independent reviews from GitHub Copilot and Gemini Code Assist. These are **other reviewers' comments**, included to show the surrounding GitHub review experience—not OpenReview output. Gemini labels two of its inline comments **High Priority**; OpenReview reports its own findings with severity, file, and line in the analysis above.
+
+<details>
+<summary><strong>View Copilot's PR overview</strong></summary>
+
+<a href="docs/assets/copilot-payment-overview.png"><img src="docs/assets/copilot-payment-overview.png" alt="GitHub Copilot overview on the payment processor PR" width="100%"></a>
+
+</details>
+
+**Gemini Code Assist's High Priority comments on the same PR:**
+
+<a href="docs/assets/gemini-payment-inline.png"><img src="docs/assets/gemini-payment-inline.png" alt="Gemini Code Assist High Priority inline comments on the payment processor PR" width="100%"></a>
+
+## What OpenReview does
+
+- **Reviews GitHub PRs automatically:** responds to PR events, posts inline comments, a persistent summary, and a Check Run.
+- **Runs locally:** review staged, working-tree, or committed changes without installing a GitHub App.
+- **Finds more than model-generated issues:** combines LLM review with secret and dependency scanning, then deduplicates and filters findings.
+- **Uses repository context:** reads project instructions, repo rules, and stored memory to make feedback more relevant.
+- **Supports your model choice:** OpenRouter, Anthropic, OpenAI, Gemini, Ollama, and other providers. See [provider setup](docs/PROVIDERS.md).
+
+The [pipeline walkthrough](docs/PIPELINE.md) explains each review stage; [architecture](docs/ARCHITECTURE.md) covers the GitHub App, CLI, SQLite storage, and publication flow.
 
 ---
 
@@ -331,7 +251,7 @@ Structured JSON logs via `observability/logger.ts` (level configurable via `LOG_
 ## Running tests
 
 ```bash
-npm test                   # full suite (47 test files, 363 tests)
+npm test                   # full test suite
 npm run test:watch         # watch mode
 npm run typecheck          # type check only (no emit)
 ```
