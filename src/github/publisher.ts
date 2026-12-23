@@ -1,21 +1,21 @@
+import { createHash } from 'node:crypto';
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
-import { createHash } from 'node:crypto';
 
 import type { Env } from '../config/env.js';
-import { createInlineFindingPublisher } from './inline-publisher.js';
-import { mapFindingToDiff } from './diff-mapper.js';
-import { severityBadge } from './formatting.js';
-import { splitRepository, normalizePrivateKey } from './utils.js';
-import { severityRank } from '../review/review-engine.js';
-import type { ReviewResult } from '../review/review-engine.js';
-import type { PublicationBudgetPlan } from '../review/publication-budget.js';
 import type { PipelineDiagnostics, ReviewFinding } from '../review/contracts.js';
+import type { PublicationBudgetPlan } from '../review/publication-budget.js';
+import type { ReviewResult } from '../review/review-engine.js';
+import { severityRank } from '../review/review-engine.js';
 import type {
   ReviewPublicationRecord,
   ReviewRunRecord,
   ReviewStateStore,
 } from '../storage/sqlite.js';
+import { mapFindingToDiff } from './diff-mapper.js';
+import { priorityLabel, severityBadge } from './formatting.js';
+import { createInlineFindingPublisher } from './inline-publisher.js';
+import { normalizePrivateKey, splitRepository } from './utils.js';
 
 const SUMMARY_MARKER = '<!-- openreview:summary -->';
 const HIDDEN_SUMMARY_BODY = SUMMARY_MARKER;
@@ -738,6 +738,8 @@ function createSummaryComment(
     `> ${statusMessages[status]}`,
     '',
     result.summary,
+    '',
+    renderPriorityOverview(result),
   ];
 
   const optionalSections = renderOptionalSummarySections(result);
@@ -793,9 +795,12 @@ function renderFindingsSection(result: ReviewResult): string {
 
   const blocks = sorted.map((finding) => {
     const lines = [
-      `${severityBadge(finding.severity)} \`${finding.path}:${finding.line}\` — **${finding.title.replace(/\*/g, '\\*')}**`,
+      `${severityBadge(finding.severity)} **${priorityLabel(finding.severity)}** · \`${finding.path}:${finding.line}\` — **${finding.title.replace(/\*/g, '\\*')}**`,
       finding.body,
     ];
+    if (finding.suggestion) {
+      lines.push(`**Suggested fix:** ${finding.suggestion}`);
+    }
     const securityParts = [finding.owaspCategory, finding.cweId].filter(Boolean);
     if (securityParts.length > 0) {
       lines.push(securityParts.map((p) => `\`${p}\``).join(' · '));
@@ -804,6 +809,19 @@ function renderFindingsSection(result: ReviewResult): string {
   });
 
   return ['### Findings', '', blocks.join('\n\n---\n\n')].join('\n');
+}
+
+function renderPriorityOverview(result: ReviewResult): string {
+  if (result.findings.length === 0) return '**Findings:** No actionable issues found.';
+  const severities = ['critical', 'high', 'medium', 'low', 'nit'] as const;
+  const counts = severities
+    .map((severity) => ({
+      severity,
+      count: result.findings.filter((finding) => finding.severity === severity).length,
+    }))
+    .filter(({ count }) => count > 0)
+    .map(({ severity, count }) => `${count} ${severity}`);
+  return `**Findings:** ${counts.join(' · ')}`;
 }
 
 function renderOptionalSummarySections(result: ReviewResult): string {

@@ -1,8 +1,8 @@
-import { mapFindingToDiff } from './diff-mapper.js';
-import { severityBadge } from './formatting.js';
-import { severityRank } from '../review/review-engine.js';
-import type { ReviewRequest, ReviewResult } from '../review/review-engine.js';
 import type { PublicationBudgetPlan } from '../review/publication-budget.js';
+import type { ReviewRequest, ReviewResult } from '../review/review-engine.js';
+import { severityRank } from '../review/review-engine.js';
+import { mapFindingToDiff } from './diff-mapper.js';
+import { priorityLabel } from './formatting.js';
 
 export interface GitHubInlinePublisherClient {
   createReviewComment(input: {
@@ -168,11 +168,11 @@ function categoryBadge(finding: { owaspCategory?: string; cweId?: string }): str
 }
 
 function renderInlineFindingBody(finding: ReviewResult['findings'][number]): string {
+  const category = categoryBadge(finding).trim();
   const lines = [
-    `${severityBadge(finding.severity)}${categoryBadge(finding)}`,
+    `### ${priorityLabel(finding.severity)} · ${finding.title.replace(/\*/g, '\\*')}`,
     '',
-    `**${finding.title.replace(/\*/g, '\\*')}**`,
-    '',
+    ...(category ? [category, ''] : []),
     finding.body,
   ];
 
@@ -181,18 +181,29 @@ function renderInlineFindingBody(finding: ReviewResult['findings'][number]): str
     lines.push('', parts.join(' · '));
   }
 
-  if (finding.confidence === 'high' && finding.suggestion) {
+  if (finding.suggestion && finding.confidence === 'high' && isCodeSuggestion(finding.suggestion)) {
     const longestRun = (finding.suggestion.match(/`+/g) ?? []).reduce(
       (max, run) => Math.max(max, run.length),
       0,
     );
     const fence = '`'.repeat(Math.max(3, longestRun + 1));
-    lines.push('', `${fence}suggestion`, finding.suggestion, fence);
+    lines.push('', '**Suggested change**', '', `${fence}suggestion`, finding.suggestion, fence);
+  } else if (finding.suggestion) {
+    lines.push('', `**Suggested fix:** ${finding.suggestion}`);
   }
 
   if (finding.reproductionSteps) {
-    lines.push('', '**Reproduction Steps:**', finding.reproductionSteps);
+    lines.push('', `**Trigger:** ${finding.reproductionSteps}`);
   }
 
   return lines.join('\n');
+}
+
+function isCodeSuggestion(suggestion: string): boolean {
+  const trimmed = suggestion.trim();
+  if (trimmed !== suggestion || trimmed.includes('\n') || trimmed.length > 300) return false;
+  return (
+    /^(?:const|let|var|return|throw|await|if\s*\(|[\w$.]+\s*(?:\(|=))/.test(trimmed) &&
+    /[;{}]$/.test(trimmed)
+  );
 }

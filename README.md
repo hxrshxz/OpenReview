@@ -25,30 +25,21 @@ This is OpenReview's analysis on a [real payment processor pull request (#7)](ht
 4. OpenReview publishes a PR summary, file-specific comments, and a Check Run.
 
 <details>
-<summary><strong>See the PR list and a full OpenReview review thread</strong></summary>
+<summary><strong>See another live OpenReview review</strong></summary>
 
-<p><a href="docs/assets/pr-list.png"><img src="docs/assets/pr-list.png" alt="OpenReview repository pull requests, including the payment processor and authentication demos" width="100%"></a></p>
+The [rate limiter PR (#3)](https://github.com/hxrshxz/OpenReview/pull/3) has OpenReview's summary and file-specific comments:
 
-The [rate limiter PR (#3)](https://github.com/hxrshxz/OpenReview/pull/3) shows OpenReview's inline comments and full review thread:
-
-<p><a href="docs/assets/pr-review-full.png"><img src="docs/assets/pr-review-full.png" alt="Full GitHub PR thread showing OpenReview inline comments and summary" width="100%"></a></p>
+<p><a href="docs/assets/review-comment-top.png"><img src="docs/assets/review-comment-top.png" alt="OpenReview's review summary on the rate limiter pull request" width="100%"></a></p>
 
 </details>
 
-### How it looks beside other reviewers
+### What makes a useful finding
 
-The same payment processor PR also received independent reviews from GitHub Copilot and Gemini Code Assist. These are **other reviewers' comments**, included to show the surrounding GitHub review experience—not OpenReview output. Gemini labels two of its inline comments **High Priority**; OpenReview reports its own findings with severity, file, and line in the analysis above.
+OpenReview places each issue beside the changed code. Its comments mark **Critical**, **High**, **Medium**, or **Low** priority, describe the trigger and impact, and give a specific fix when one is available. The PR summary groups findings by severity so a reviewer can decide what to address first.
 
-<details>
-<summary><strong>View Copilot's PR overview</strong></summary>
+<a href="docs/assets/openreview-inline-preview.png"><img src="docs/assets/openreview-inline-preview.png" alt="Local OpenReview formatter preview showing a High priority inline finding, trigger, and suggested fix" width="100%"></a>
 
-<a href="docs/assets/copilot-payment-overview.png"><img src="docs/assets/copilot-payment-overview.png" alt="GitHub Copilot overview on the payment processor PR" width="100%"></a>
-
-</details>
-
-**Gemini Code Assist's High Priority comments on the same PR:**
-
-<a href="docs/assets/gemini-payment-inline.png"><img src="docs/assets/gemini-payment-inline.png" alt="Gemini Code Assist High Priority inline comments on the payment processor PR" width="100%"></a>
+*Format preview generated locally from OpenReview's inline comment renderer using a synthetic payment example. The PR screenshots above show earlier live reviews; this preview shows the updated comment format until a fresh live review is available.*
 
 ## What OpenReview does
 

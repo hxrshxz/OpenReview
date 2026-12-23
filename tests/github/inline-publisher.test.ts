@@ -58,6 +58,9 @@ describe('inline publisher contracts', () => {
       failedComments: [],
     });
     expect(client.createReviewComment).toHaveBeenCalledTimes(1);
+    expect(client.createReviewComment.mock.calls[0]?.[0].body).toContain(
+      '### 🔴 High priority · Signature validation can be bypassed',
+    );
   });
 
   it('degrades unmappable findings into explicit partial diagnostics instead of silently dropping them', async () => {
@@ -123,7 +126,8 @@ describe('inline publisher contracts', () => {
 
   it('renders GitHub suggestion blocks only for mapped high-confidence findings', async () => {
     const client = {
-      createReviewComment: vi.fn()
+      createReviewComment: vi
+        .fn()
         .mockResolvedValueOnce({ id: 'review_comment_1' })
         .mockResolvedValueOnce({ id: 'review_comment_2' }),
     };
@@ -180,7 +184,9 @@ describe('inline publisher contracts', () => {
     expect(client.createReviewComment).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
-        body: expect.stringContaining('```suggestion\nconst accepted = verifySignature(signature, rawBody);\n```'),
+        body: expect.stringContaining(
+          '```suggestion\nconst accepted = verifySignature(signature, rawBody);\n```',
+        ),
       }),
     );
     expect(client.createReviewComment).toHaveBeenNthCalledWith(
@@ -189,5 +195,50 @@ describe('inline publisher contracts', () => {
         body: expect.not.stringContaining('```suggestion'),
       }),
     );
+  });
+
+  it('renders prose fixes as guidance instead of invalid GitHub code suggestions', async () => {
+    const client = { createReviewComment: vi.fn().mockResolvedValue({ id: 'review_comment_1' }) };
+    const publisher = createInlineFindingPublisher({ client });
+    await publisher.publish({
+      repository: 'octo-org/openreview-fixtures',
+      pullRequestNumber: 42,
+      headSha: 'abc123def456',
+      reviewRequest: {
+        repository: 'octo-org/openreview-fixtures',
+        pullRequestNumber: 42,
+        headSha: 'abc123def456',
+        title: 'Update webhook checks',
+        body: '',
+        diff: [
+          'diff --git a/src/webhook.ts b/src/webhook.ts',
+          '--- a/src/webhook.ts',
+          '+++ b/src/webhook.ts',
+          '@@ -1,1 +1,2 @@',
+          '+verifySignature(input);',
+          '+return true;',
+        ].join('\n'),
+      },
+      reviewResult: {
+        outcome: 'success',
+        summary: 'Found one issue.',
+        findings: [
+          {
+            path: 'src/webhook.ts',
+            line: 1,
+            severity: 'high',
+            title: 'Verification result is ignored',
+            body: 'An invalid signature still returns true.',
+            confidence: 'high',
+            suggestion: 'Return the verification result instead of always returning true.',
+            reproductionSteps: 'Send a request with an invalid signature.',
+          },
+        ],
+      },
+    });
+    const body = client.createReviewComment.mock.calls[0]?.[0].body as string;
+    expect(body).toContain('**Suggested fix:** Return the verification result');
+    expect(body).toContain('**Trigger:** Send a request with an invalid signature.');
+    expect(body).not.toContain('```suggestion');
   });
 });

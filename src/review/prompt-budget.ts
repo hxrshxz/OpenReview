@@ -9,7 +9,6 @@ import type {
   PromptRulePacket,
   RepoIndexNode,
   ReviewRequest,
-  Suppression,
 } from './contracts.js';
 
 // ---------------------------------------------------------------------------
@@ -566,6 +565,8 @@ If a diff entry shows a binary file (e.g., images, compiled assets, fonts), skip
   parts.push(`## Reasoning guidelines
 For each potential issue, trace the data flow to verify the problem is real.
 Only report issues where you can describe a concrete trigger scenario.
+Inspect changed calls against nearby function signatures and interfaces. Check async ordering, retries, idempotency, persistence, error paths, authentication boundaries, and input validation when relevant.
+For each finding, identify the failing line in the new diff, the trigger, the user-visible effect, and a specific repair. Do not report the same root cause twice.
 Calibrate confidence carefully: use "high" only for findings directly supported by the changed code, "medium" when making reasonable inferences from context, and "low" when speculating.
 Before reporting a finding, ask yourself: "Would a senior engineer reviewing this PR agree this needs to be addressed before merge?" If the answer is no, do not report it.`);
 

@@ -1,8 +1,5 @@
 function shieldsEncode(text: string): string {
-  return text
-    .replace(/-/g, '--')
-    .replace(/_/g, '__')
-    .replace(/ /g, '_');
+  return text.replace(/-/g, '--').replace(/_/g, '__').replace(/ /g, '_');
 }
 
 export function severityBadge(severity: string): string {
@@ -15,4 +12,15 @@ export function severityBadge(severity: string): string {
   };
   const color = colors[severity.toLowerCase()] ?? '656d76';
   return `![${severity.toLowerCase()}](https://img.shields.io/badge/-${shieldsEncode(severity.toUpperCase())}-${color}?style=flat-square)`;
+}
+
+export function priorityLabel(severity: string): string {
+  const labels: Record<string, string> = {
+    critical: '🔴 Critical priority',
+    high: '🔴 High priority',
+    medium: '🟠 Medium priority',
+    low: '🟡 Low priority',
+    nit: '⚪ Suggestion',
+  };
+  return labels[severity.toLowerCase()] ?? '⚪ Review note';
 }

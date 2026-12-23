@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createGitHubPublisher } from '../../src/github/publisher.js';
 import { createReviewStateStore, type ReviewStateStore } from '../../src/storage/sqlite.js';
@@ -157,6 +157,8 @@ describe('github publisher contracts', () => {
       }),
     );
     expect(client.createIssueComment).toHaveBeenCalledTimes(1);
+    expect(client.createIssueComment.mock.calls[0]?.[0].body).toContain('**Findings:** 1 high');
+    expect(client.createIssueComment.mock.calls[0]?.[0].body).toContain('🔴 High priority');
     expect(publication).toEqual(
       expect.objectContaining({
         reviewRunId: 'run_opened_001',

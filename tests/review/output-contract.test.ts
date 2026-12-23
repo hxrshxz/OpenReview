@@ -2,15 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import {
-  REVIEW_OUTPUT_CONTRACT,
   compileAnthropicToolInputSchema,
   compileGeminiResponseSchema,
-  compileJsonSchemaFromZod,
   compileGeminiSchemaFromZod,
+  compileJsonSchemaFromZod,
   compileOpenAIJsonSchema,
   compileOpenAIJsonSchemaFromZod,
-  reviewModelResultSchema,
+  REVIEW_OUTPUT_CONTRACT,
   reviewModelOutcomes,
+  reviewModelResultSchema,
   reviewResultSchema,
   reviewRuntimeResultSchema,
 } from '../../src/review/output-contract.js';
@@ -47,8 +47,9 @@ describe('review output contract', () => {
     expect(REVIEW_OUTPUT_CONTRACT).toContain('Use "neutral" with an empty findings array');
     expect(REVIEW_OUTPUT_CONTRACT).toContain('Severity definitions:');
     expect(REVIEW_OUTPUT_CONTRACT).toContain(
-      'critical: Will crash, corrupt data, or create a security vulnerability if shipped.',
+      'critical: Demonstrable exploit, data loss, or widespread outage with severe impact.',
     );
+    expect(REVIEW_OUTPUT_CONTRACT).toContain('exact trigger, the observed failure');
     expect(REVIEW_OUTPUT_CONTRACT).toContain(
       'Every finding should include the confidence field when the model can determine it.',
     );

@@ -84,11 +84,12 @@ describe('withRetry', () => {
     });
 
     const promise = withRetry(fn, { maxRetries: 2 });
+    const rejection = expect(promise).rejects.toThrow('Server Error');
 
     // Run all pending timers to fully resolve the retry loop
     await vi.runAllTimersAsync();
 
-    await expect(promise).rejects.toThrow('Server Error');
+    await rejection;
     // Initial attempt + 2 retries = 3 total calls
     expect(fn).toHaveBeenCalledTimes(3);
   });
@@ -154,9 +155,10 @@ describe('withRetry', () => {
     });
 
     const promise = withRetry(fn, { maxRetries: 2 });
+    const rejection = expect(promise).rejects.toThrow('ECONNRESET');
     await vi.runAllTimersAsync();
 
-    await expect(promise).rejects.toThrow('ECONNRESET');
+    await rejection;
     expect(fn).toHaveBeenCalledTimes(3);
   });
 });

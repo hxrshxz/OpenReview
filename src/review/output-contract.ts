@@ -1,12 +1,12 @@
 import { z } from 'zod';
 
 import {
-  reviewOutcomes,
-  reviewErrorCodes,
-  reviewSeverities,
   type AnthropicToolInputSchema,
   type GeminiResponseSchema,
   type OpenAIJsonSchemaPayload,
+  reviewErrorCodes,
+  reviewOutcomes,
+  reviewSeverities,
 } from './contracts.js';
 
 export const reviewModelOutcomes = ['success', 'neutral'] as const;
@@ -395,9 +395,9 @@ export const REVIEW_OUTPUT_CONTRACT = [
   `interface ReviewOutput ${renderTypeLiteral(reviewModelResultSchema, 0)}`,
   '',
   'Severity definitions:',
-  '- critical: Will crash, corrupt data, or create a security vulnerability if shipped.',
-  '- high: Likely bug or regression that will affect users.',
-  '- medium: Correctness concern under specific conditions.',
+  '- critical: Demonstrable exploit, data loss, or widespread outage with severe impact.',
+  '- high: Clear user-facing failure, security exposure, duplicate side effect, or broken core workflow.',
+  '- medium: Real correctness or reliability failure under a specific plausible condition.',
   '- low: Minor issue with limited impact.',
   '- nit: Genuinely useful style observation (use sparingly).',
   '',
@@ -408,6 +408,9 @@ export const REVIEW_OUTPUT_CONTRACT = [
   '- Finding title should stay short and scannable.',
   '- Finding path must match the diff header verbatim.',
   '- Finding line refers to the new file line number.',
+  '- Each finding body must explain the exact trigger, the observed failure, and why this changed code causes it. Avoid generic warnings.',
+  '- Give a concrete, safe fix in suggestion when possible. Use plain language unless you can provide an exact single-line replacement.',
+  '- Do not raise severity to make a finding sound important; rank by impact and likelihood.',
   '- reproductionSteps are expected for high and critical findings.',
   '- Never return markdown fences, prose outside JSON, or "failure" as outcome.',
   '',

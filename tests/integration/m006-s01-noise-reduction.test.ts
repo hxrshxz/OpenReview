@@ -586,9 +586,9 @@ describe('Group 6: publisher comment budget', () => {
 
     // Verify the order of calls: critical → medium → low
     const calls = client.createReviewComment.mock.calls;
-    expect(calls[0]![0].body).toContain('CRITICAL');
-    expect(calls[1]![0].body).toContain('MEDIUM');
-    expect(calls[2]![0].body).toContain('LOW');
+    expect(calls[0]![0].body).toContain('Critical priority');
+    expect(calls[1]![0].body).toContain('Medium priority');
+    expect(calls[2]![0].body).toContain('Low priority');
   });
 
   it('inline publisher respects maxComments budget', async () => {
@@ -607,8 +607,8 @@ describe('Group 6: publisher comment budget', () => {
     // Only 2 comments should be published (the 2 highest severity)
     expect(client.createReviewComment).toHaveBeenCalledTimes(2);
     const calls = client.createReviewComment.mock.calls;
-    expect(calls[0]![0].body).toContain('CRITICAL');
-    expect(calls[1]![0].body).toContain('MEDIUM');
+    expect(calls[0]![0].body).toContain('Critical priority');
+    expect(calls[1]![0].body).toContain('Medium priority');
   });
 
   it('inline publisher without maxComments publishes all findings', async () => {
@@ -650,7 +650,7 @@ describe('Group 6: publisher comment budget', () => {
 
     const calls = client.createReviewComment.mock.calls;
     const body = calls[0]![0].body as string;
-    expect(body).toContain('Reproduction Steps:');
+    expect(body).toContain('Trigger:');
     expect(body).toContain('Send malicious input to /api/users');
   });
 });
@@ -1517,7 +1517,7 @@ describe('Group 12: inline publisher with budget plan', () => {
     // Only 1 comment should be published (the selected finding)
     expect(client.createReviewComment).toHaveBeenCalledTimes(1);
     const calls = client.createReviewComment.mock.calls;
-    expect(calls[0]![0].body).toContain('CRITICAL');
+    expect(calls[0]![0].body).toContain('Critical priority');
   });
 
   it('falls back to full findings list when no budget plan is present', async () => {
